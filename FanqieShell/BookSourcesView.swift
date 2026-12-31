@@ -310,6 +310,9 @@ struct BookSourcesView: View {
                         .foregroundColor(src.isEnabled ? .primary : .secondary)
                         .lineLimit(1)
 
+                    if src.kind == .qimaoNative {
+                        compactBadge("原生", color: .purple)
+                    }
                     if src.isBuiltIn {
                         compactBadge("内置", color: .secondary)
                     }
@@ -922,7 +925,8 @@ struct BookSourceEditorSheet: View {
         testResult = nil
         let res = await BookSourceClient.shared.testSource(
             baseURL: baseURL,
-            customHeaders: draftHeadersDict
+            customHeaders: draftHeadersDict,
+            kind: editingItem?.kind ?? .fanqieAPI
         )
         testResult = res
         isTesting = false

@@ -124,7 +124,8 @@ final class BookshelfStore: ObservableObject {
         chapterTitle: String,
         chapterIndex: Int,
         totalChapters: Int,
-        markInShelf: Bool? = nil
+        markInShelf: Bool? = nil,
+        sourceKind: BookSourceKind = .fanqieAPI
     ) {
         let now = Date().timeIntervalSince1970
         if let idx = items.firstIndex(where: { $0.bookId == bookId }) {
@@ -138,6 +139,7 @@ final class BookshelfStore: ObservableObject {
             b.chapterIndex = chapterIndex
             if totalChapters > 0 { b.totalChapters = totalChapters }
             b.updatedAt = now
+            b.sourceKind = sourceKind
             if let markInShelf { b.inShelf = markInShelf }
             items[idx] = b
         } else {
@@ -153,7 +155,8 @@ final class BookshelfStore: ObservableObject {
                 totalChapters: totalChapters > 0 ? totalChapters : nil,
                 updatedAt: now,
                 inShelf: markInShelf ?? false,
-                pinned: false
+                pinned: false,
+                sourceKind: sourceKind
             ))
         }
         trimAndSave()
@@ -173,6 +176,7 @@ final class BookshelfStore: ObservableObject {
             if items[idx].itemId.isEmpty && !detail.firstChapterItemId.isEmpty {
                 items[idx].itemId = detail.firstChapterItemId
             }
+            items[idx].sourceKind = detail.sourceKind
             let added = items[idx].inShelf
             save()
             showToast(added ? "已加入书架：\(detail.bookName)" : "已移出书架：\(detail.bookName)")
@@ -189,7 +193,8 @@ final class BookshelfStore: ObservableObject {
                 totalChapters: detail.chapterCount > 0 ? detail.chapterCount : nil,
                 updatedAt: Date().timeIntervalSince1970,
                 inShelf: true,
-                pinned: false
+                pinned: false,
+                sourceKind: detail.sourceKind
             ))
             trimAndSave()
             showToast("已加入书架：\(detail.bookName)")
@@ -444,16 +449,22 @@ final class BookshelfStore: ObservableObject {
     }
 
     func resetBuiltInSource() {
-        let def = BookSourceItem.builtInDefault()
-        if let idx = sources.firstIndex(where: { $0.isBuiltIn || $0.id == BookSourceItem.builtInId }) {
-            sources[idx] = def
+        let fqDef = BookSourceItem.builtInDefault()
+        if let idx = sources.firstIndex(where: { $0.id == BookSourceItem.builtInId }) {
+            sources[idx] = fqDef
         } else {
-            sources.insert(def, at: 0)
+            sources.insert(fqDef, at: 0)
         }
-        activeSourceId = def.id
+        let qmDef = BookSourceItem.qimaoBuiltInDefault()
+        if let idx = sources.firstIndex(where: { $0.id == BookSourceItem.qimaoBuiltInId }) {
+            sources[idx] = qmDef
+        } else {
+            sources.insert(qmDef, at: min(1, sources.count))
+        }
+        activeSourceId = fqDef.id
         syncActiveSourceToClient(bumpRevision: true)
         saveSources()
-        showToast("已恢复并切换至默认书源")
+        showToast("已恢复内置番茄与七猫默认书源")
     }
 
     func checkSource(_ id: String) async {
@@ -464,7 +475,8 @@ final class BookshelfStore: ObservableObject {
 
         let result = await BookSourceClient.shared.testSource(
             baseURL: target.normalizedBaseURL,
-            customHeaders: target.customHeaders
+            customHeaders: target.customHeaders,
+            kind: target.kind
         )
         if let idx = sources.firstIndex(where: { $0.id == id }) {
             sources[idx].lastCheckOK = result.ok
@@ -496,8 +508,9 @@ final class BookshelfStore: ObservableObject {
                 let id = t.id
                 let base = t.normalizedBaseURL
                 let headers = t.customHeaders
+                let kind = t.kind
                 group.addTask {
-                    let res = await BookSourceClient.shared.testSource(baseURL: base, customHeaders: headers)
+                    let res = await BookSourceClient.shared.testSource(baseURL: base, customHeaders: headers, kind: kind)
                     return (id, res)
                 }
             }
@@ -795,7 +808,7 @@ final class BookshelfStore: ObservableObject {
            !decoded.isEmpty {
             sources = decoded
         } else {
-            var initial: [BookSourceItem] = [.builtInDefault()]
+            var initial: [BookSourceItem] = [.builtInDefault(), .qimaoBuiltInDefault()]
             let normalizedLegacy = BookSourceItem.normalizeURL(legacyBaseURL)
             if !normalizedLegacy.isEmpty,
                normalizedLegacy.lowercased() != BookSourceClient.defaultBaseURL.lowercased(),
@@ -807,6 +820,7 @@ final class BookshelfStore: ObservableObject {
                     note: "从旧版配置自动迁移",
                     isEnabled: true,
                     isBuiltIn: false,
+                    kind: .fanqieAPI,
                     customHeaders: nil,
                     lastCheckOK: nil,
                     lastLatencyMs: nil,
@@ -823,6 +837,12 @@ final class BookshelfStore: ObservableObject {
             saveSources()
         }
 
+        // Auto-seed built-in Qimao native source for users upgrading from v2.7/v2.8
+        if !sources.contains(where: { $0.id == BookSourceItem.qimaoBuiltInId }) {
+            let insertAt = min(1, sources.count)
+            sources.insert(.qimaoBuiltInDefault(), at: insertAt)
+        }
+
         if let savedActive = ud.string(forKey: activeSourceIdKey), !savedActive.isEmpty {
             activeSourceId = savedActive
         }
@@ -832,7 +852,7 @@ final class BookshelfStore: ObservableObject {
 
     private func ensureValidActiveSource(bumpRevision: Bool) {
         if sources.isEmpty {
-            sources = [.builtInDefault()]
+            sources = [.builtInDefault(), .qimaoBuiltInDefault()]
         }
         if !sources.contains(where: { $0.isEnabled }) {
             sources[0].isEnabled = true
@@ -849,7 +869,8 @@ final class BookshelfStore: ObservableObject {
         sourceBaseURL = active.normalizedBaseURL
         BookSourceClient.shared.applyActiveSource(
             baseURL: active.normalizedBaseURL,
-            customHeaders: active.customHeaders
+            customHeaders: active.customHeaders,
+            kind: active.kind
         )
         if bumpRevision {
             sourceRevision &+= 1

@@ -177,6 +177,39 @@ struct DiscoverView: View {
                 }
             }
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Menu {
+                        ForEach(store.enabledSources) { src in
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.18)) {
+                                    store.activateSource(src.id)
+                                }
+                            } label: {
+                                if src.id == store.activeSourceId {
+                                    Label(src.name, systemImage: "checkmark")
+                                } else {
+                                    Text(src.name)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(store.activeSource.kind == .qimaoNative ? Color.purple : ReaderTheme.accent)
+                                .frame(width: 6, height: 6)
+                            Text(store.activeSource.kind.badgeText)
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.primary)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundColor(.secondary)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(Color.secondary.opacity(0.14))
+                        .clipShape(Capsule())
+                    }
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
                         withAnimation(.easeInOut(duration: 0.2)) {
@@ -310,6 +343,15 @@ struct BookDetailView: View {
                         if !info.subInfo.isEmpty {
                             Text(info.subInfo).font(.caption2).foregroundColor(.secondary)
                         }
+                        if info.sourceKind == .qimaoNative {
+                            Text("七猫原生 · 首次打开整本缓存")
+                                .font(.system(size: 10, weight: .semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.purple.opacity(0.14))
+                                .foregroundColor(.purple)
+                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        }
                     }
                 }
 
@@ -339,7 +381,8 @@ struct BookDetailView: View {
                             author: info.author,
                             category: info.category,
                             coverURL: info.coverURL,
-                            itemId: startId
+                            itemId: startId,
+                            sourceKind: info.sourceKind
                         ))
                     } label: {
                         Text(saved?.progressText != nil ? "继续阅读" : "开始阅读")
@@ -433,7 +476,8 @@ struct BookDetailView: View {
                                     author: info.author,
                                     category: info.category,
                                     coverURL: info.coverURL,
-                                    itemId: ch.itemId
+                                    itemId: ch.itemId,
+                                    sourceKind: info.sourceKind
                                 ))
                             } label: {
                                 HStack {
@@ -499,9 +543,9 @@ struct BookDetailView: View {
         .navigationTitle(info.bookName)
         .navigationBarTitleDisplayMode(.inline)
         .task {
-            async let dTask = try? BookSourceClient.shared.fetchBookDetail(bookId: book.bookId)
-            async let cTask = try? BookSourceClient.shared.fetchChapters(bookId: book.bookId)
-            async let rTask = try? BookSourceClient.shared.fetchReviews(bookId: book.bookId)
+            async let dTask = try? BookSourceClient.shared.fetchBookDetail(bookId: book.bookId, sourceKind: book.sourceKind)
+            async let cTask = try? BookSourceClient.shared.fetchChapters(bookId: book.bookId, sourceKind: book.sourceKind)
+            async let rTask = try? BookSourceClient.shared.fetchReviews(bookId: book.bookId, sourceKind: book.sourceKind)
             if let d = await dTask { detail = d }
             if let c = await cTask {
                 chapters = c
@@ -526,7 +570,8 @@ struct BookDetailView: View {
                     author: info.author,
                     category: info.category,
                     coverURL: info.coverURL,
-                    itemId: ch.itemId
+                    itemId: ch.itemId,
+                    sourceKind: info.sourceKind
                 ))
             }
         }

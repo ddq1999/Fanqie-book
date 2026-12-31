@@ -68,9 +68,14 @@ struct ReaderView: View {
                 VStack(spacing: 12) {
                     ProgressView()
                         .tint(ReaderTheme.accent)
-                    Text("正在加载正文…")
+                    Text(launch.sourceKind == .qimaoNative ? "正在拉取七猫章节包…" : "正在加载正文…")
                         .font(.subheadline)
                         .foregroundColor(muted)
+                    if launch.sourceKind == .qimaoNative {
+                        Text("首次打开整本缓存，之后秒开离线可读")
+                            .font(.caption2)
+                            .foregroundColor(muted.opacity(0.8))
+                    }
                 }
             } else if let error = loadError, chapters.isEmpty {
                 VStack(spacing: 14) {
@@ -405,7 +410,8 @@ struct ReaderView: View {
                             chapterTitle: ch.title,
                             chapterIndex: ch.chapterIndex,
                             totalChapters: ch.totalChapters,
-                            markInShelf: !inShelf
+                            markInShelf: !inShelf,
+                            sourceKind: launch.sourceKind
                         )
                         store.showToast(!inShelf ? "已加入书架" : "已移出书架")
                     } else {
@@ -440,14 +446,24 @@ struct ReaderView: View {
                         store.isDarkMode.toggle()
                     }
                 }
-                bottomChromeButton(
-                    icon: store.showParagraphComments ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right",
-                    label: store.showParagraphComments ? "段评开" : "段评关",
-                    tint: store.showParagraphComments ? ReaderTheme.accent : fg
-                ) {
-                    store.showParagraphComments.toggle()
-                    if store.showParagraphComments, let ch = activeChapter {
-                        ensureParagraphStats(for: ch.itemId)
+                if launch.sourceKind == .qimaoNative {
+                    bottomChromeButton(
+                        icon: "bubble.left.and.bubble.right",
+                        label: "无段评",
+                        tint: muted.opacity(0.65)
+                    ) {
+                        store.showToast("当前七猫原生源暂不支持段评")
+                    }
+                } else {
+                    bottomChromeButton(
+                        icon: store.showParagraphComments ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right",
+                        label: store.showParagraphComments ? "段评开" : "段评关",
+                        tint: store.showParagraphComments ? ReaderTheme.accent : fg
+                    ) {
+                        store.showParagraphComments.toggle()
+                        if store.showParagraphComments, let ch = activeChapter {
+                            ensureParagraphStats(for: ch.itemId)
+                        }
                     }
                 }
                 bottomChromeButton(icon: "textformat.size", label: "排版") {
@@ -488,8 +504,8 @@ struct ReaderView: View {
         isInitialLoading = true
         loadError = nil
         do {
-            async let metaTask = try? BookSourceClient.shared.fetchBookDetail(bookId: launch.bookId)
-            async let catalogTask = try? BookSourceClient.shared.fetchChapters(bookId: launch.bookId)
+            async let metaTask = try? BookSourceClient.shared.fetchBookDetail(bookId: launch.bookId, sourceKind: launch.sourceKind)
+            async let catalogTask = try? BookSourceClient.shared.fetchChapters(bookId: launch.bookId, sourceKind: launch.sourceKind)
             let meta = await metaTask
             let list = (await catalogTask) ?? []
             if let meta { bookMeta = meta }
@@ -509,18 +525,20 @@ struct ReaderView: View {
                 return
             }
 
-            let firstCh = try await BookSourceClient.shared.fetchChapter(bookId: launch.bookId, itemId: startId)
+            let firstCh = try await BookSourceClient.shared.fetchChapter(bookId: launch.bookId, itemId: startId, sourceKind: launch.sourceKind)
             chapters = [LoadedChapter(content: firstCh, stats: [:])]
             activeItemId = firstCh.itemId
             isInitialLoading = false
             markActiveChapter(firstCh)
             ensureParagraphStats(for: firstCh.itemId)
 
-            if let nextId = firstCh.nextItemId, !nextId.isEmpty {
+            if launch.sourceKind == .fanqieAPI, let nextId = firstCh.nextItemId, !nextId.isEmpty {
                 preloadChapter(nextId)
             }
         } catch {
-            loadError = "加载失败，请检查网络或书源地址"
+            loadError = launch.sourceKind == .qimaoNative
+                ? "七猫章节包拉取失败，请检查网络或重试"
+                : "加载失败，请检查网络或书源地址"
             isInitialLoading = false
         }
     }
@@ -529,13 +547,13 @@ struct ReaderView: View {
         isInitialLoading = true
         loadError = nil
         do {
-            let ch = try await BookSourceClient.shared.fetchChapter(bookId: launch.bookId, itemId: itemId)
+            let ch = try await BookSourceClient.shared.fetchChapter(bookId: launch.bookId, itemId: itemId, sourceKind: launch.sourceKind)
             chapters = [LoadedChapter(content: ch, stats: [:])]
             activeItemId = ch.itemId
             isInitialLoading = false
             markActiveChapter(ch)
             ensureParagraphStats(for: ch.itemId)
-            if let nextId = ch.nextItemId, !nextId.isEmpty {
+            if launch.sourceKind == .fanqieAPI, let nextId = ch.nextItemId, !nextId.isEmpty {
                 preloadChapter(nextId)
             }
         } catch {
@@ -550,7 +568,7 @@ struct ReaderView: View {
         inFlightNextIds.insert(nextId)
         defer { inFlightNextIds.remove(nextId) }
         do {
-            let ch = try await BookSourceClient.shared.fetchChapter(bookId: launch.bookId, itemId: nextId)
+            let ch = try await BookSourceClient.shared.fetchChapter(bookId: launch.bookId, itemId: nextId, sourceKind: launch.sourceKind)
             if !chapters.contains(where: { $0.id == ch.itemId }) {
                 chapters.append(LoadedChapter(content: ch, stats: [:]))
                 ensureParagraphStats(for: ch.itemId)
@@ -566,7 +584,7 @@ struct ReaderView: View {
         isLoadingPrev = true
         defer { isLoadingPrev = false }
         do {
-            let ch = try await BookSourceClient.shared.fetchChapter(bookId: launch.bookId, itemId: prevId)
+            let ch = try await BookSourceClient.shared.fetchChapter(bookId: launch.bookId, itemId: prevId, sourceKind: launch.sourceKind)
             chapters.insert(LoadedChapter(content: ch, stats: [:]), at: 0)
             ensureParagraphStats(for: ch.itemId)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
@@ -576,20 +594,23 @@ struct ReaderView: View {
     }
 
     private func preloadChapter(_ itemId: String) {
+        let kind = launch.sourceKind
+        guard kind == .fanqieAPI else { return }
         Task.detached(priority: .utility) {
-            _ = try? await BookSourceClient.shared.fetchChapter(bookId: launch.bookId, itemId: itemId)
+            _ = try? await BookSourceClient.shared.fetchChapter(bookId: launch.bookId, itemId: itemId, sourceKind: kind)
         }
     }
 
     private func ensureParagraphStats(for itemId: String) {
-        guard store.showParagraphComments,
+        guard launch.sourceKind == .fanqieAPI,
+              store.showParagraphComments,
               !inFlightStatsIds.contains(itemId),
               let idx = chapters.firstIndex(where: { $0.id == itemId }),
               chapters[idx].stats.isEmpty else { return }
         inFlightStatsIds.insert(itemId)
         Task {
             defer { inFlightStatsIds.remove(itemId) }
-            if let map = try? await BookSourceClient.shared.fetchParagraphStats(bookId: launch.bookId, itemId: itemId),
+            if let map = try? await BookSourceClient.shared.fetchParagraphStats(bookId: launch.bookId, itemId: itemId, sourceKind: launch.sourceKind),
                let pos = chapters.firstIndex(where: { $0.id == itemId }) {
                 chapters[pos].stats = map
             }
@@ -609,7 +630,8 @@ struct ReaderView: View {
             itemId: ch.itemId,
             chapterTitle: ch.title,
             chapterIndex: ch.chapterIndex,
-            totalChapters: max(ch.totalChapters, catalog.count)
+            totalChapters: max(ch.totalChapters, catalog.count),
+            sourceKind: launch.sourceKind
         )
     }
 }

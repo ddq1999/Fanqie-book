@@ -9,6 +9,7 @@ final class BookSourceClient {
     private let lock = NSLock()
     private var activeBaseURLStorage: String = defaultBaseURL
     private var activeHeadersStorage: [String: String] = [:]
+    private var activeKindStorage: BookSourceKind = .fanqieAPI
 
     private static let defaultHeaders: [String: String] = [
         "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15",
@@ -33,13 +34,21 @@ final class BookSourceClient {
         }
     }
 
-    func applyActiveSource(baseURL: String, customHeaders: [String: String]?) {
+    func applyActiveSource(baseURL: String, customHeaders: [String: String]?, kind: BookSourceKind = .fanqieAPI) {
         let normalized = BookSourceItem.normalizeURL(baseURL)
         let cleanedHeaders = Self.sanitizeHeaders(customHeaders)
         lock.lock()
         activeBaseURLStorage = normalized.isEmpty ? Self.defaultBaseURL : normalized
         activeHeadersStorage = cleanedHeaders
+        activeKindStorage = kind
         lock.unlock()
+    }
+
+    var activeKind: BookSourceKind {
+        lock.lock()
+        let k = activeKindStorage
+        lock.unlock()
+        return k
     }
 
     static func sanitizeHeaders(_ headers: [String: String]?) -> [String: String] {
@@ -114,7 +123,10 @@ final class BookSourceClient {
 
     // MARK: - Connectivity / Health Test
 
-    func testSource(baseURL rawBase: String, customHeaders: [String: String]?) async -> SourceCheckResult {
+    func testSource(baseURL rawBase: String, customHeaders: [String: String]?, kind: BookSourceKind = .fanqieAPI) async -> SourceCheckResult {
+        if kind == .qimaoNative {
+            return await QimaoEngine.shared.testConnectivity()
+        }
         let checkedAt = Date().timeIntervalSince1970
         let normalized = BookSourceItem.normalizeURL(rawBase)
         guard BookSourceItem.isValidBaseURL(normalized) else {
@@ -219,26 +231,46 @@ final class BookSourceClient {
 
     // MARK: - API Methods
 
-    func fetchHome() async throws -> HomeResponse {
-        try await fetch(HomeResponse.self, path: "/api/home")
+    func fetchHome(sourceKind: BookSourceKind? = nil) async throws -> HomeResponse {
+        let kind = sourceKind ?? activeKind
+        if kind == .qimaoNative {
+            return try await QimaoEngine.shared.fetchHome()
+        }
+        return try await fetch(HomeResponse.self, path: "/api/home")
     }
 
-    func search(query: String, offset: Int = 0) async throws -> SearchResponse {
+    func search(query: String, offset: Int = 0, sourceKind: BookSourceKind? = nil) async throws -> SearchResponse {
+        let kind = sourceKind ?? activeKind
+        if kind == .qimaoNative {
+            return try await QimaoEngine.shared.search(query: query)
+        }
         let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
         return try await fetch(SearchResponse.self, path: "/api/search?q=\(encoded)&offset=\(offset)")
     }
 
-    func fetchBookDetail(bookId: String) async throws -> BookSummary {
+    func fetchBookDetail(bookId: String, sourceKind: BookSourceKind? = nil) async throws -> BookSummary {
+        let kind = sourceKind ?? activeKind
+        if kind == .qimaoNative {
+            return try await QimaoEngine.shared.fetchBookDetail(bookId: bookId)
+        }
         let bid = bookId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? bookId
         return try await fetch(BookSummary.self, path: "/api/books/\(bid)")
     }
 
-    func fetchChapters(bookId: String) async throws -> [ChapterSummary] {
+    func fetchChapters(bookId: String, sourceKind: BookSourceKind? = nil) async throws -> [ChapterSummary] {
+        let kind = sourceKind ?? activeKind
+        if kind == .qimaoNative {
+            return try await QimaoEngine.shared.fetchChapters(bookId: bookId)
+        }
         let bid = bookId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? bookId
         return try await fetch([ChapterSummary].self, path: "/api/books/\(bid)/chapters")
     }
 
-    func fetchChapter(bookId: String, itemId: String, allowCache: Bool = true) async throws -> ChapterContent {
+    func fetchChapter(bookId: String, itemId: String, allowCache: Bool = true, sourceKind: BookSourceKind? = nil) async throws -> ChapterContent {
+        let kind = sourceKind ?? activeKind
+        if kind == .qimaoNative {
+            return try await QimaoEngine.shared.fetchChapter(bookId: bookId, itemId: itemId)
+        }
         let cacheFile = cacheFileURL(bookId: bookId, itemId: itemId)
         if allowCache,
            let cachedData = try? Data(contentsOf: cacheFile),
@@ -262,7 +294,9 @@ final class BookSourceClient {
         return chapter
     }
 
-    func fetchParagraphStats(bookId: String, itemId: String) async throws -> [Int: Int] {
+    func fetchParagraphStats(bookId: String, itemId: String, sourceKind: BookSourceKind? = nil) async throws -> [Int: Int] {
+        let kind = sourceKind ?? activeKind
+        if kind == .qimaoNative { return [:] }
         let bid = bookId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? bookId
         let iid = itemId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? itemId
         let list = try await fetch([ParagraphStat].self, path: "/api/books/\(bid)/chapters/\(iid)/paragraphs")
@@ -280,7 +314,11 @@ final class BookSourceClient {
         return try await fetch(CommentPageResponse.self, path: "/api/books/\(bid)/chapters/\(iid)/paragraphs/\(paraIndex)/comments?cursor=\(cur)&limit=15")
     }
 
-    func fetchReviews(bookId: String, cursor: String = "0") async throws -> CommentPageResponse {
+    func fetchReviews(bookId: String, cursor: String = "0", sourceKind: BookSourceKind? = nil) async throws -> CommentPageResponse {
+        let kind = sourceKind ?? activeKind
+        if kind == .qimaoNative {
+            return CommentPageResponse(items: [], cursor: "", hasMore: false, total: 0)
+        }
         let bid = bookId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? bookId
         let cur = cursor.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? cursor
         return try await fetch(CommentPageResponse.self, path: "/api/books/\(bid)/reviews?cursor=\(cur)&limit=10")
@@ -310,6 +348,7 @@ final class BookSourceClient {
     }
 
     func clearCache() {
+        QimaoEngine.shared.clearMemoryCache()
         try? FileManager.default.removeItem(at: cacheDir)
         try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
     }

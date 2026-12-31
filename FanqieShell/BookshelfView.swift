@@ -168,7 +168,8 @@ struct BookshelfView: View {
             author: book.author,
             category: book.category,
             coverURL: book.coverURL,
-            itemId: book.itemId.isEmpty ? nil : book.itemId
+            itemId: book.itemId.isEmpty ? nil : book.itemId,
+            sourceKind: book.effectiveSourceKind
         ))
     }
 
@@ -252,6 +253,15 @@ struct BookshelfView: View {
                             Image(systemName: "pin.fill").font(.caption2).foregroundColor(ReaderTheme.accent)
                         }
                         Text(book.bookName).font(.subheadline.weight(.semibold)).foregroundColor(.primary).lineLimit(1)
+                        if book.effectiveSourceKind == .qimaoNative {
+                            Text("七猫")
+                                .font(.system(size: 10, weight: .semibold))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(Color.purple.opacity(0.14))
+                                .foregroundColor(.purple)
+                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        }
                     }
                     let meta = [book.author, book.category].filter { !$0.isEmpty }.joined(separator: " · ")
                     if !meta.isEmpty { Text(meta).font(.caption).foregroundColor(.secondary).lineLimit(1) }

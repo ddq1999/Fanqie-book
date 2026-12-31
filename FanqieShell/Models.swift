@@ -38,8 +38,9 @@ struct BookSummary: Identifiable, Decodable, Hashable {
     let tags: [String]
     let firstChapterItemId: String
     let lastChapterTitle: String
+    let sourceKind: BookSourceKind
 
-    var id: String { bookId }
+    var id: String { "\(sourceKind.rawValue):\(bookId)" }
 
     enum CodingKeys: String, CodingKey {
         case bookId = "book_id"
@@ -52,6 +53,40 @@ struct BookSummary: Identifiable, Decodable, Hashable {
         case tags
         case firstChapterItemId = "first_chapter_item_id"
         case lastChapterTitle = "last_chapter_title"
+    }
+
+    init(
+        bookId: String,
+        bookName: String,
+        author: String,
+        category: String,
+        score: String,
+        status: String,
+        abstract: String,
+        coverURL: String,
+        wordCountText: String,
+        chapterCount: Int,
+        subInfo: String,
+        tags: [String],
+        firstChapterItemId: String,
+        lastChapterTitle: String,
+        sourceKind: BookSourceKind = .fanqieAPI
+    ) {
+        self.bookId = bookId
+        self.bookName = bookName
+        self.author = author
+        self.category = category
+        self.score = score
+        self.status = status
+        self.abstract = abstract
+        self.coverURL = coverURL
+        self.wordCountText = wordCountText
+        self.chapterCount = chapterCount
+        self.subInfo = subInfo
+        self.tags = tags
+        self.firstChapterItemId = firstChapterItemId
+        self.lastChapterTitle = lastChapterTitle
+        self.sourceKind = sourceKind
     }
 
     init(from decoder: Decoder) throws {
@@ -70,6 +105,7 @@ struct BookSummary: Identifiable, Decodable, Hashable {
         tags = (try? c.decode([String].self, forKey: .tags)) ?? []
         firstChapterItemId = (try? c.decode(FlexibleString.self, forKey: .firstChapterItemId).value) ?? ""
         lastChapterTitle = (try? c.decode(String.self, forKey: .lastChapterTitle)) ?? ""
+        sourceKind = .fanqieAPI
     }
 }
 
@@ -103,6 +139,12 @@ struct HomeResponse: Decodable {
         case hotWords = "hot_words"
     }
 
+    init(books: [BookSummary], categories: [String], hotWords: [HomeHotWord]) {
+        self.books = books
+        self.categories = categories
+        self.hotWords = hotWords
+    }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         books = (try? c.decode([BookSummary].self, forKey: .books)) ?? []
@@ -118,6 +160,11 @@ struct SearchResponse: Decodable {
     enum CodingKeys: String, CodingKey {
         case items
         case hasMore = "has_more"
+    }
+
+    init(items: [BookSummary], hasMore: Bool) {
+        self.items = items
+        self.hasMore = hasMore
     }
 
     init(from decoder: Decoder) throws {
@@ -137,6 +184,12 @@ struct ChapterSummary: Identifiable, Decodable, Hashable {
         case index
         case itemId = "item_id"
         case title
+    }
+
+    init(index: Int, itemId: String, title: String) {
+        self.index = index
+        self.itemId = itemId
+        self.title = title
     }
 
     init(from decoder: Decoder) throws {
@@ -162,6 +215,12 @@ struct ChapterBlock: Codable, Hashable {
     enum CodingKeys: String, CodingKey {
         case type, content
         case paraIndex = "para_index"
+    }
+
+    init(type: String, content: String, paraIndex: Int?) {
+        self.type = type
+        self.content = content
+        self.paraIndex = paraIndex
     }
 
     init(from decoder: Decoder) throws {
@@ -197,6 +256,30 @@ struct ChapterContent: Identifiable, Codable, Hashable {
         case nextItemId = "next_item_id"
         case chapterIndex = "chapter_index"
         case totalChapters = "total_chapters"
+    }
+
+    init(
+        bookId: String,
+        bookName: String,
+        itemId: String,
+        title: String,
+        wordCount: Int,
+        blocks: [ChapterBlock],
+        prevItemId: String?,
+        nextItemId: String?,
+        chapterIndex: Int,
+        totalChapters: Int
+    ) {
+        self.bookId = bookId
+        self.bookName = bookName
+        self.itemId = itemId
+        self.title = title
+        self.wordCount = wordCount
+        self.blocks = blocks
+        self.prevItemId = prevItemId
+        self.nextItemId = nextItemId
+        self.chapterIndex = chapterIndex
+        self.totalChapters = totalChapters
     }
 
     init(from decoder: Decoder) throws {
@@ -271,6 +354,13 @@ struct CommentPageResponse: Decodable {
         case hasMore = "has_more"
     }
 
+    init(items: [CommentItem], cursor: String, hasMore: Bool, total: Int) {
+        self.items = items
+        self.cursor = cursor
+        self.hasMore = hasMore
+        self.total = total
+    }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         items = (try? c.decode([CommentItem].self, forKey: .items)) ?? []
@@ -295,6 +385,11 @@ struct BookItem: Identifiable, Codable, Equatable {
     var updatedAt: TimeInterval
     var inShelf: Bool
     var pinned: Bool
+    var sourceKind: BookSourceKind?
+
+    var effectiveSourceKind: BookSourceKind {
+        sourceKind ?? .fanqieAPI
+    }
 
     var id: String { bookId }
 
@@ -326,6 +421,18 @@ struct BookItem: Identifiable, Codable, Equatable {
 
 // MARK: - Book Source Models
 
+enum BookSourceKind: String, Codable, Hashable {
+    case fanqieAPI = "fanqie_api"
+    case qimaoNative = "qimao_native"
+
+    var badgeText: String {
+        switch self {
+        case .fanqieAPI: return "番茄"
+        case .qimaoNative: return "七猫"
+        }
+    }
+}
+
 struct BookSourceItem: Identifiable, Codable, Equatable, Hashable {
     var id: String
     var name: String
@@ -333,6 +440,7 @@ struct BookSourceItem: Identifiable, Codable, Equatable, Hashable {
     var note: String
     var isEnabled: Bool
     var isBuiltIn: Bool
+    var kind: BookSourceKind
     var customHeaders: [String: String]?
     var lastCheckOK: Bool?
     var lastLatencyMs: Int?
@@ -347,6 +455,7 @@ struct BookSourceItem: Identifiable, Codable, Equatable, Hashable {
         note: String = "",
         isEnabled: Bool = true,
         isBuiltIn: Bool = false,
+        kind: BookSourceKind = .fanqieAPI,
         customHeaders: [String: String]? = nil,
         lastCheckOK: Bool? = nil,
         lastLatencyMs: Int? = nil,
@@ -360,6 +469,7 @@ struct BookSourceItem: Identifiable, Codable, Equatable, Hashable {
         self.note = note
         self.isEnabled = isEnabled
         self.isBuiltIn = isBuiltIn
+        self.kind = kind
         self.customHeaders = customHeaders
         self.lastCheckOK = lastCheckOK
         self.lastLatencyMs = lastLatencyMs
@@ -378,6 +488,7 @@ struct BookSourceItem: Identifiable, Codable, Equatable, Hashable {
         note = (try? c.decode(String.self, forKey: .note)) ?? ""
         isEnabled = (try? c.decode(Bool.self, forKey: .isEnabled)) ?? true
         isBuiltIn = (try? c.decode(Bool.self, forKey: .isBuiltIn)) ?? false
+        kind = (try? c.decode(BookSourceKind.self, forKey: .kind)) ?? (id == Self.qimaoBuiltInId ? .qimaoNative : .fanqieAPI)
         customHeaders = try? c.decodeIfPresent([String: String].self, forKey: .customHeaders)
         lastCheckOK = try? c.decodeIfPresent(Bool.self, forKey: .lastCheckOK)
         lastLatencyMs = try? c.decodeIfPresent(Int.self, forKey: .lastLatencyMs)
@@ -442,6 +553,7 @@ struct BookSourceItem: Identifiable, Codable, Equatable, Hashable {
     }
 
     static let builtInId = "builtin-fanqiecli"
+    static let qimaoBuiltInId = "builtin-qimao-native"
 
     static func builtInDefault() -> BookSourceItem {
         BookSourceItem(
@@ -451,12 +563,31 @@ struct BookSourceItem: Identifiable, Codable, Equatable, Hashable {
             note: "官方公开服务，支持书城、正文、插图与段评",
             isEnabled: true,
             isBuiltIn: true,
+            kind: .fanqieAPI,
             customHeaders: nil,
             lastCheckOK: nil,
             lastLatencyMs: nil,
             lastCheckMessage: nil,
             lastCheckedAt: nil,
             createdAt: 0
+        )
+    }
+
+    static func qimaoBuiltInDefault() -> BookSourceItem {
+        BookSourceItem(
+            id: qimaoBuiltInId,
+            name: "七猫免费小说（原生）",
+            baseURL: "https://api-bc.wtzw.com",
+            note: "手机端纯原生直连 · 免服务器 · 整本 ZIP 秒解缓存",
+            isEnabled: true,
+            isBuiltIn: true,
+            kind: .qimaoNative,
+            customHeaders: nil,
+            lastCheckOK: nil,
+            lastLatencyMs: nil,
+            lastCheckMessage: nil,
+            lastCheckedAt: nil,
+            createdAt: 1
         )
     }
 }
@@ -486,13 +617,14 @@ struct BookshelfBackup: Codable {
 }
 
 struct ReaderLaunchContext: Identifiable, Equatable {
-    var id: String { "\(bookId)|\(itemId ?? "start")" }
+    var id: String { "\(sourceKind.rawValue)|\(bookId)|\(itemId ?? "start")" }
     let bookId: String
     let bookName: String
     let author: String
     let category: String
     let coverURL: String
     let itemId: String?
+    var sourceKind: BookSourceKind = .fanqieAPI
 }
 
 // MARK: - Reader Font Options & Theme
