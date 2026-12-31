@@ -42,6 +42,7 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
     private var isDismissing = false
     private var isPanActive = false
     private var hasAppearedOnce = false
+    private var touchStartX: CGFloat = .greatestFiniteMagnitude
     private var coverTask: Task<Void, Never>?
 
     init(launch: ReaderLaunchContext, store: BookshelfStore, onDismiss: @escaping () -> Void) {
@@ -347,21 +348,47 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
         }
     }
 
-    // MARK: - Gesture Handling
+    // MARK: - Gesture Handling (Full-Height Left Region Trigger)
+
+    private var leftTriggerWidth: CGFloat {
+        // Covers the entire left side from top bar to home indicator (left 45% of screen width)
+        max(120, view.bounds.width * 0.45)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard !isDismissing else { return false }
+        if presentedViewController != nil || hostingController.presentedViewController != nil {
+            return false
+        }
+        let x = touch.location(in: view).x
+        touchStartX = x
+        // Only listen to touches starting inside the left 45% vertical strip (full height)
+        return x >= 0 && x <= leftTriggerWidth
+    }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard !isDismissing, let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
         if presentedViewController != nil || hostingController.presentedViewController != nil {
             return false
         }
-        let loc = pan.location(in: view)
-        guard loc.x <= 36 else { return false }
+        guard touchStartX <= leftTriggerWidth else { return false }
         let vel = pan.velocity(in: view)
-        return vel.x > 0 && vel.x > abs(vel.y) * 1.08
+        let trans = pan.translation(in: view)
+        // Must move rightward
+        guard vel.x > 0 && trans.x >= 0 else { return false }
+        // Generous ratio near the left edge for casual one-handed thumb arcs; stricter further inward
+        let ratio: CGFloat = touchStartX <= 64 ? 0.85 : 1.15
+        return vel.x > abs(vel.y) * ratio
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
         return false
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        // Guarantees ScrollView inside ReaderView never steals a rightward swipe starting on the left side
+        guard touchStartX <= leftTriggerWidth else { return false }
+        return otherGestureRecognizer.view is UIScrollView
     }
 
     @objc private func handleEdgePan(_ pan: UIPanGestureRecognizer) {

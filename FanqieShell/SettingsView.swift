@@ -130,7 +130,7 @@ struct SettingsView: View {
                     HStack {
                         Text("版本")
                         Spacer()
-                        Text("\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.10") (Build \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "15"))").foregroundColor(.secondary)
+                        Text("\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.11") (Build \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "16"))").foregroundColor(.secondary)
                     }
                 }
             }
