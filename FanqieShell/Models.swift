@@ -1,0 +1,367 @@
+import Foundation
+import SwiftUI
+
+// MARK: - Flexible JSON Helpers
+
+struct FlexibleString: Decodable, Hashable {
+    let value: String
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let s = try? c.decode(String.self) {
+            value = s
+        } else if let d = try? c.decode(Double.self) {
+            value = String(format: "%.1f", d)
+        } else if let i = try? c.decode(Int.self) {
+            value = String(i)
+        } else {
+            value = ""
+        }
+    }
+    init(_ s: String) { value = s }
+}
+
+// MARK: - Book & Chapter Models
+
+struct BookSummary: Identifiable, Decodable, Hashable {
+    let bookId: String
+    let bookName: String
+    let author: String
+    let category: String
+    let score: String
+    let status: String
+    let abstract: String
+    let coverURL: String
+    let wordCountText: String
+    let chapterCount: Int
+    let subInfo: String
+    let tags: [String]
+    let firstChapterItemId: String
+    let lastChapterTitle: String
+
+    var id: String { bookId }
+
+    enum CodingKeys: String, CodingKey {
+        case bookId = "book_id"
+        case bookName = "book_name"
+        case author, category, score, status, abstract
+        case coverURL = "cover_url"
+        case wordCountText = "word_count_text"
+        case chapterCount = "chapter_count"
+        case subInfo = "sub_info"
+        case tags
+        case firstChapterItemId = "first_chapter_item_id"
+        case lastChapterTitle = "last_chapter_title"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        bookId = (try? c.decode(FlexibleString.self, forKey: .bookId).value) ?? ""
+        bookName = (try? c.decode(String.self, forKey: .bookName)) ?? ""
+        author = (try? c.decode(String.self, forKey: .author)) ?? ""
+        category = (try? c.decode(String.self, forKey: .category)) ?? ""
+        score = (try? c.decode(FlexibleString.self, forKey: .score).value) ?? ""
+        status = (try? c.decode(String.self, forKey: .status)) ?? ""
+        abstract = (try? c.decode(String.self, forKey: .abstract)) ?? ""
+        coverURL = (try? c.decode(String.self, forKey: .coverURL)) ?? ""
+        wordCountText = (try? c.decode(String.self, forKey: .wordCountText)) ?? ""
+        chapterCount = (try? c.decode(Int.self, forKey: .chapterCount)) ?? 0
+        subInfo = (try? c.decode(String.self, forKey: .subInfo)) ?? ""
+        tags = (try? c.decode([String].self, forKey: .tags)) ?? []
+        firstChapterItemId = (try? c.decode(FlexibleString.self, forKey: .firstChapterItemId).value) ?? ""
+        lastChapterTitle = (try? c.decode(String.self, forKey: .lastChapterTitle)) ?? ""
+    }
+}
+
+struct HomeHotWord: Identifiable, Decodable, Hashable {
+    let title: String
+    let bookId: String
+    let isHot: Bool
+    var id: String { "\(title)-\(bookId)" }
+
+    enum CodingKeys: String, CodingKey {
+        case title
+        case bookId = "book_id"
+        case isHot = "is_hot"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        title = (try? c.decode(String.self, forKey: .title)) ?? ""
+        bookId = (try? c.decode(FlexibleString.self, forKey: .bookId).value) ?? ""
+        isHot = (try? c.decode(Bool.self, forKey: .isHot)) ?? false
+    }
+}
+
+struct HomeResponse: Decodable {
+    let books: [BookSummary]
+    let categories: [String]
+    let hotWords: [HomeHotWord]
+
+    enum CodingKeys: String, CodingKey {
+        case books, categories
+        case hotWords = "hot_words"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        books = (try? c.decode([BookSummary].self, forKey: .books)) ?? []
+        categories = (try? c.decode([String].self, forKey: .categories)) ?? []
+        hotWords = (try? c.decode([HomeHotWord].self, forKey: .hotWords)) ?? []
+    }
+}
+
+struct SearchResponse: Decodable {
+    let items: [BookSummary]
+    let hasMore: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case items
+        case hasMore = "has_more"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        items = (try? c.decode([BookSummary].self, forKey: .items)) ?? []
+        hasMore = (try? c.decode(Bool.self, forKey: .hasMore)) ?? false
+    }
+}
+
+struct ChapterSummary: Identifiable, Decodable, Hashable {
+    let index: Int
+    let itemId: String
+    let title: String
+    var id: String { itemId }
+
+    enum CodingKeys: String, CodingKey {
+        case index
+        case itemId = "item_id"
+        case title
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        index = (try? c.decode(Int.self, forKey: .index)) ?? 0
+        itemId = (try? c.decode(FlexibleString.self, forKey: .itemId).value) ?? ""
+        title = (try? c.decode(String.self, forKey: .title)) ?? ""
+    }
+}
+
+struct ChapterBlock: Identifiable, Codable, Hashable {
+    let type: String
+    let content: String
+    let paraIndex: Int
+
+    var id: Int { paraIndex }
+
+    enum CodingKeys: String, CodingKey {
+        case type, content
+        case paraIndex = "para_index"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        type = (try? c.decode(String.self, forKey: .type)) ?? "text"
+        content = (try? c.decode(String.self, forKey: .content)) ?? ""
+        paraIndex = (try? c.decode(Int.self, forKey: .paraIndex)) ?? 0
+    }
+}
+
+struct ChapterContent: Identifiable, Codable, Hashable {
+    let bookId: String
+    let bookName: String
+    let itemId: String
+    let title: String
+    let wordCount: Int
+    let blocks: [ChapterBlock]
+    let prevItemId: String?
+    let nextItemId: String?
+    let chapterIndex: Int
+    let totalChapters: Int
+
+    var id: String { itemId }
+
+    enum CodingKeys: String, CodingKey {
+        case bookId = "book_id"
+        case bookName = "book_name"
+        case itemId = "item_id"
+        case title
+        case wordCount = "word_count"
+        case blocks
+        case prevItemId = "prev_item_id"
+        case nextItemId = "next_item_id"
+        case chapterIndex = "chapter_index"
+        case totalChapters = "total_chapters"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        bookId = (try? c.decode(FlexibleString.self, forKey: .bookId).value) ?? ""
+        bookName = (try? c.decode(String.self, forKey: .bookName)) ?? ""
+        itemId = (try? c.decode(FlexibleString.self, forKey: .itemId).value) ?? ""
+        title = (try? c.decode(String.self, forKey: .title)) ?? ""
+        wordCount = (try? c.decode(Int.self, forKey: .wordCount)) ?? 0
+        blocks = (try? c.decode([ChapterBlock].self, forKey: .blocks)) ?? []
+        prevItemId = try? c.decode(FlexibleString.self, forKey: .prevItemId).value
+        nextItemId = try? c.decode(FlexibleString.self, forKey: .nextItemId).value
+        chapterIndex = (try? c.decode(Int.self, forKey: .chapterIndex)) ?? 0
+        totalChapters = (try? c.decode(Int.self, forKey: .totalChapters)) ?? 0
+    }
+}
+
+struct ParagraphStat: Decodable {
+    let paraIndex: Int
+    let count: Int
+    enum CodingKeys: String, CodingKey {
+        case paraIndex = "para_index"
+        case count
+    }
+}
+
+struct CommentItem: Identifiable, Decodable, Hashable {
+    let id: String
+    let author: String
+    let text: String
+    let score: String
+    let likes: Int
+    let createdAt: TimeInterval
+
+    var cleanText: String {
+        text.replacingOccurrences(of: "\u{FFFC}", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var formattedDate: String {
+        guard createdAt > 0 else { return "" }
+        let date = Date(timeIntervalSince1970: createdAt)
+        let f = RelativeDateTimeFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.unitsStyle = .short
+        return f.localizedString(for: date, relativeTo: Date())
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, author, text, score, likes
+        case createdAt = "created_at"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(FlexibleString.self, forKey: .id).value) ?? UUID().uuidString
+        author = (try? c.decode(String.self, forKey: .author)) ?? "书友"
+        text = (try? c.decode(String.self, forKey: .text)) ?? ""
+        score = (try? c.decode(FlexibleString.self, forKey: .score).value) ?? ""
+        likes = (try? c.decode(Int.self, forKey: .likes)) ?? 0
+        createdAt = (try? c.decode(Double.self, forKey: .createdAt)) ?? 0
+    }
+}
+
+struct CommentPageResponse: Decodable {
+    let items: [CommentItem]
+    let cursor: String
+    let hasMore: Bool
+    let total: Int
+
+    enum CodingKeys: String, CodingKey {
+        case items, cursor, total
+        case hasMore = "has_more"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        items = (try? c.decode([CommentItem].self, forKey: .items)) ?? []
+        cursor = (try? c.decode(FlexibleString.self, forKey: .cursor).value) ?? ""
+        hasMore = (try? c.decode(Bool.self, forKey: .hasMore)) ?? false
+        total = (try? c.decode(Int.self, forKey: .total)) ?? 0
+    }
+}
+
+// MARK: - Bookshelf Storage Models (backward compatible with v1.x)
+
+struct BookItem: Identifiable, Codable, Equatable {
+    var bookId: String
+    var bookName: String
+    var author: String
+    var category: String
+    var coverURL: String
+    var itemId: String
+    var chapterTitle: String
+    var chapterIndex: Int?
+    var totalChapters: Int?
+    var updatedAt: TimeInterval
+    var inShelf: Bool
+    var pinned: Bool
+
+    var id: String { bookId }
+
+    var progressText: String? {
+        if let idx = chapterIndex, let total = totalChapters, total > 0 {
+            return "第 \(idx + 1) / \(total) 章"
+        }
+        if let idx = chapterIndex {
+            return "第 \(idx + 1) 章"
+        }
+        return nil
+    }
+
+    var compactProgressText: String? {
+        if let idx = chapterIndex, let total = totalChapters, total > 0 {
+            return "\(idx + 1)/\(total)章"
+        }
+        if let idx = chapterIndex {
+            return "第\(idx + 1)章"
+        }
+        return nil
+    }
+
+    var progressRatio: Double? {
+        guard let idx = chapterIndex, let total = totalChapters, total > 0 else { return nil }
+        return min(max(Double(idx + 1) / Double(total), 0), 1)
+    }
+}
+
+struct BookshelfBackup: Codable {
+    var version: Int = 2
+    var exportedAt: TimeInterval
+    var items: [BookItem]
+    var webHistoryJSON: String?
+    var webReaderSettingsJSON: String?
+    var webSiteTheme: String?
+}
+
+struct ReaderLaunchContext: Identifiable, Equatable {
+    var id: String { "\(bookId)|\(itemId ?? "start")" }
+    let bookId: String
+    let bookName: String
+    let author: String
+    let category: String
+    let coverURL: String
+    let itemId: String?
+}
+
+// MARK: - Shared Formatting & Theme
+
+enum ReaderTheme {
+    static let lightBg = Color(red: 250 / 255, green: 246 / 255, blue: 238 / 255)
+    static let lightText = Color(red: 38 / 255, green: 33 / 255, blue: 27 / 255)
+    static let lightMuted = Color(red: 138 / 255, green: 127 / 255, blue: 114 / 255)
+    static let lightSurface = Color(red: 241 / 255, green: 235 / 255, blue: 224 / 255)
+
+    static let darkBg = Color(red: 17 / 255, green: 18 / 255, blue: 20 / 255)
+    static let darkText = Color(red: 207 / 255, green: 202 / 255, blue: 194 / 255)
+    static let darkMuted = Color(red: 120 / 255, green: 115 / 255, blue: 107 / 255)
+    static let darkSurface = Color(red: 28 / 255, green: 29 / 255, blue: 33 / 255)
+
+    static let accent = Color(red: 240 / 255, green: 112 / 255, blue: 48 / 255)
+
+    static func bg(_ isDark: Bool) -> Color { isDark ? darkBg : lightBg }
+    static func text(_ isDark: Bool) -> Color { isDark ? darkText : lightText }
+    static func muted(_ isDark: Bool) -> Color { isDark ? darkMuted : lightMuted }
+    static func surface(_ isDark: Bool) -> Color { isDark ? darkSurface : lightSurface }
+
+    static func formatCount(_ count: Int) -> String {
+        if count >= 10000 {
+            let w = Double(count) / 10000.0
+            return w >= 10 ? String(format: "%.0f万", w) : String(format: "%.1f万", w)
+        }
+        return "\(count)"
+    }
+}
