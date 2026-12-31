@@ -215,8 +215,38 @@ struct BookDetailView: View {
     @State private var chapters: [ChapterSummary] = []
     @State private var reviews: [CommentItem] = []
     @State private var reversed = false
+    @State private var selectedPage = 0
+    @State private var showAllCatalog = false
+    private let pageSize = 100
 
     private var info: BookSummary { detail ?? book }
+
+    private var orderedChapters: [ChapterSummary] {
+        reversed ? Array(chapters.reversed()) : chapters
+    }
+
+    private var pageCount: Int {
+        max(1, (orderedChapters.count + pageSize - 1) / pageSize)
+    }
+
+    private var currentPageChapters: [ChapterSummary] {
+        guard !orderedChapters.isEmpty else { return [] }
+        let safePage = min(max(selectedPage, 0), pageCount - 1)
+        let start = safePage * pageSize
+        let end = min(start + pageSize, orderedChapters.count)
+        return Array(orderedChapters[start..<end])
+    }
+
+    private func pageLabel(_ page: Int) -> String {
+        let start = page * pageSize
+        let end = min(start + pageSize, orderedChapters.count)
+        if !reversed {
+            return "\(start + 1)-\(end)"
+        }
+        let firstNum = orderedChapters.count - start
+        let lastNum = orderedChapters.count - end + 1
+        return "\(firstNum)-\(lastNum)"
+    }
 
     var body: some View {
         ScrollView {
@@ -325,19 +355,46 @@ struct BookDetailView: View {
                     }
                 }
 
-                // Chapter list
+                // Chapter list (full catalog with 100-chapter range tabs + searchable full-list sheet)
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack {
+                    HStack(spacing: 14) {
                         Text("目录（\(chapters.count > 0 ? chapters.count : info.chapterCount) 章）")
                             .font(.subheadline.weight(.semibold))
                         Spacer()
-                        Button(reversed ? "正序" : "倒序") { reversed.toggle() }
+                        if !chapters.isEmpty {
+                            Button("全部搜索") { showAllCatalog = true }
+                                .font(.caption)
+                            Button(reversed ? "正序" : "倒序") {
+                                reversed.toggle()
+                                selectedPage = 0
+                            }
                             .font(.caption)
+                        }
                     }
 
-                    let shown = reversed ? Array(chapters.reversed()) : chapters
+                    if pageCount > 1 {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(0..<pageCount, id: \.self) { p in
+                                    Button {
+                                        selectedPage = p
+                                    } label: {
+                                        Text(pageLabel(p))
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 11)
+                                            .padding(.vertical, 6)
+                                            .background(selectedPage == p ? ReaderTheme.accent : Color.secondary.opacity(0.14))
+                                            .foregroundColor(selectedPage == p ? .white : .primary)
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+
                     LazyVStack(spacing: 0) {
-                        ForEach(shown.prefix(120)) { ch in
+                        ForEach(currentPageChapters) { ch in
                             Button {
                                 onOpenReader(ReaderLaunchContext(
                                     bookId: info.bookId,
@@ -367,6 +424,42 @@ struct BookDetailView: View {
                     .padding(.horizontal, 12)
                     .background(Color(uiColor: .secondarySystemGroupedBackground))
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                    if pageCount > 1 {
+                        HStack(spacing: 12) {
+                            Button {
+                                if selectedPage > 0 { selectedPage -= 1 }
+                            } label: {
+                                Text("上一组")
+                                    .font(.caption.weight(.medium))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 9)
+                                    .background(Color(uiColor: .secondarySystemGroupedBackground))
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(selectedPage <= 0)
+                            .opacity(selectedPage <= 0 ? 0.45 : 1)
+
+                            Text("\(selectedPage + 1) / \(pageCount)")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+
+                            Button {
+                                if selectedPage < pageCount - 1 { selectedPage += 1 }
+                            } label: {
+                                Text("下一组")
+                                    .font(.caption.weight(.medium))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 9)
+                                    .background(Color(uiColor: .secondarySystemGroupedBackground))
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(selectedPage >= pageCount - 1)
+                            .opacity(selectedPage >= pageCount - 1 ? 0.45 : 1)
+                        }
+                    }
                 }
             }
             .padding(16)
@@ -379,8 +472,97 @@ struct BookDetailView: View {
             async let cTask = try? BookSourceClient.shared.fetchChapters(bookId: book.bookId)
             async let rTask = try? BookSourceClient.shared.fetchReviews(bookId: book.bookId)
             if let d = await dTask { detail = d }
-            if let c = await cTask { chapters = c }
+            if let c = await cTask {
+                chapters = c
+                if let savedItemId = store.book(for: book.bookId)?.itemId,
+                   let idx = c.firstIndex(where: { $0.itemId == savedItemId }) {
+                    selectedPage = idx / pageSize
+                }
+            }
             if let r = await rTask { reviews = r.items }
         }
+        .sheet(isPresented: $showAllCatalog) {
+            DetailCatalogSheet(
+                bookName: info.bookName,
+                chapters: chapters,
+                currentItemId: store.book(for: info.bookId)?.itemId ?? "",
+                isDark: store.isDarkMode
+            ) { ch in
+                showAllCatalog = false
+                onOpenReader(ReaderLaunchContext(
+                    bookId: info.bookId,
+                    bookName: info.bookName,
+                    author: info.author,
+                    category: info.category,
+                    coverURL: info.coverURL,
+                    itemId: ch.itemId
+                ))
+            }
+        }
+    }
+}
+
+private struct DetailCatalogSheet: View {
+    let bookName: String
+    let chapters: [ChapterSummary]
+    let currentItemId: String
+    let isDark: Bool
+    let onSelect: (ChapterSummary) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var reversed = false
+    @State private var query = ""
+
+    private var displayed: [ChapterSummary] {
+        let base = reversed ? Array(chapters.reversed()) : chapters
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return base }
+        return base.filter { $0.title.lowercased().contains(q) }
+    }
+
+    var body: some View {
+        NavigationView {
+            ScrollViewReader { proxy in
+                List(displayed) { ch in
+                    Button {
+                        onSelect(ch)
+                    } label: {
+                        HStack {
+                            Text(ch.title)
+                                .font(.subheadline)
+                                .foregroundColor(ch.itemId == currentItemId ? ReaderTheme.accent : .primary)
+                                .lineLimit(1)
+                            Spacer()
+                            if ch.itemId == currentItemId {
+                                Text("当前")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundColor(ReaderTheme.accent)
+                            }
+                        }
+                    }
+                    .id(ch.itemId)
+                }
+                .listStyle(.plain)
+                .onAppear {
+                    if !currentItemId.isEmpty {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                            proxy.scrollTo(currentItemId, anchor: .center)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("\(bookName)（\(chapters.count) 章）")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $query, prompt: "搜索章节名或章号")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button(reversed ? "正序" : "倒序") { reversed.toggle() }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+        .preferredColorScheme(isDark ? .dark : .light)
     }
 }
