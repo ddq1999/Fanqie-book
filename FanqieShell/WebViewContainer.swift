@@ -74,34 +74,45 @@ struct WebViewContainer: UIViewRepresentable {
           var raw = localStorage.getItem("fanqie_reading_history_v1") || "[]";
           if (!force && raw === lastHistory) return;
           lastHistory = raw;
-          post("historySync", raw);
+          post("historySync", {
+            history: raw,
+            readerSettings: localStorage.getItem("fanqie_reader_settings_v1") || "",
+            siteTheme: localStorage.getItem("fanqie_site_theme_v1") || ""
+          });
         } catch (e) {}
       }
 
       var lastPath = "";
-      function syncRoute() {
+      function syncRoute(force) {
         try {
           var p = window.location.pathname + window.location.search;
-          if (p === lastPath) return;
+          if (!force && p === lastPath) return;
           lastPath = p;
           post("routeChanged", p);
           setTimeout(syncTheme, 60);
           setTimeout(syncTheme, 280);
-          setTimeout(function() { syncHistory(false); }, 350);
+          setTimeout(function() { syncHistory(false); }, 400);
         } catch (e) {}
       }
+
+      window.__fqShellSnapshot = function() {
+        syncRoute(true);
+        syncHistory(true);
+        syncTheme();
+      };
 
       // Hook localStorage.setItem to catch history & theme updates instantaneously
       try {
         var origSetItem = Storage.prototype.setItem;
         Storage.prototype.setItem = function(k, v) {
           origSetItem.apply(this, arguments);
-          if (k === "fanqie_reading_history_v1") {
-            setTimeout(function() { syncHistory(false); }, 20);
-          } else if (k === "fanqie_site_theme_v1" || k === "fanqie_reader_settings_v1") {
-            lastBgKey = "";
-            setTimeout(syncTheme, 30);
-            setTimeout(syncTheme, 200);
+          if (k === "fanqie_reading_history_v1" || k === "fanqie_reader_settings_v1" || k === "fanqie_site_theme_v1") {
+            setTimeout(function() { syncHistory(true); }, 20);
+            if (k !== "fanqie_reading_history_v1") {
+              lastBgKey = "";
+              setTimeout(syncTheme, 30);
+              setTimeout(syncTheme, 200);
+            }
           }
         };
       } catch (e) {}
@@ -112,14 +123,13 @@ struct WebViewContainer: UIViewRepresentable {
         if (!orig) return;
         history[fn] = function() {
           var res = orig.apply(this, arguments);
-          setTimeout(syncRoute, 20);
+          setTimeout(function() { syncRoute(false); }, 20);
           return res;
         };
       });
-      window.addEventListener("popstate", syncRoute);
-      window.addEventListener("hashchange", syncRoute);
+      window.addEventListener("popstate", function() { syncRoute(false); });
+      window.addEventListener("hashchange", function() { syncRoute(false); });
 
-      // Observe theme / DOM changes on root
       var themeTimer = null;
       function scheduleTheme() {
         if (themeTimer) return;
@@ -148,30 +158,30 @@ struct WebViewContainer: UIViewRepresentable {
         document.addEventListener("DOMContentLoaded", function() {
           attachObservers();
           syncTheme();
-          syncRoute();
+          syncRoute(true);
           syncHistory(true);
         });
       } else {
         attachObservers();
         syncTheme();
-        syncRoute();
+        syncRoute(true);
         syncHistory(true);
       }
 
       window.addEventListener("load", function() {
         syncTheme();
-        syncRoute();
+        syncRoute(true);
         syncHistory(true);
       });
       document.addEventListener("click", function() {
         setTimeout(syncTheme, 120);
-        setTimeout(function() { syncHistory(false); }, 400);
+        setTimeout(function() { syncRoute(false); syncHistory(false); }, 400);
       }, true);
       setInterval(function() {
         syncTheme();
         syncHistory(false);
-        syncRoute();
-      }, 2500);
+        syncRoute(false);
+      }, 2000);
     })();
     """#
 
@@ -206,6 +216,18 @@ struct WebViewContainer: UIViewRepresentable {
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
+        if context.coordinator.lastSnapshotToken != store.refreshSnapshotToken {
+            context.coordinator.lastSnapshotToken = store.refreshSnapshotToken
+            webView.evaluateJavaScript("window.__fqShellSnapshot && window.__fqShellSnapshot();", completionHandler: nil)
+        }
+
+        if let restore = store.pendingWebRestore {
+            DispatchQueue.main.async {
+                store.pendingWebRestore = nil
+                context.coordinator.applyWebRestore(restore, to: webView)
+            }
+        }
+
         if let targetURL = store.pendingNavigationURL {
             DispatchQueue.main.async {
                 store.pendingNavigationURL = nil
@@ -224,9 +246,29 @@ struct WebViewContainer: UIViewRepresentable {
     final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         let store: BookshelfStore
         weak var webView: WKWebView?
+        var lastSnapshotToken: Int = 0
 
         init(store: BookshelfStore) {
             self.store = store
+        }
+
+        func applyWebRestore(_ backup: BookshelfBackup, to webView: WKWebView) {
+            var payload: [String: String] = [:]
+            if let h = backup.webHistoryJSON, !h.isEmpty { payload["fanqie_reading_history_v1"] = h }
+            if let s = backup.webReaderSettingsJSON, !s.isEmpty { payload["fanqie_reader_settings_v1"] = s }
+            if let t = backup.webSiteTheme, !t.isEmpty { payload["fanqie_site_theme_v1"] = t }
+            guard !payload.isEmpty,
+                  let data = try? JSONSerialization.data(withJSONObject: payload),
+                  let json = String(data: data, encoding: .utf8) else { return }
+            let js = """
+            (function(map) {
+              try {
+                for (var k in map) { localStorage.setItem(k, map[k]); }
+                window.location.reload();
+              } catch (e) {}
+            })(\(json));
+            """
+            webView.evaluateJavaScript(js, completionHandler: nil)
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -241,14 +283,24 @@ struct WebViewContainer: UIViewRepresentable {
                     store.applyTheme(red: r, green: g, blue: b, isDark: dark)
                 }
             case "historySync":
-                guard let raw = message.body as? String else { return }
-                Task { @MainActor in
-                    store.syncFromWebHistoryJSON(raw)
+                if let dict = message.body as? [String: Any] {
+                    let raw = (dict["history"] as? String) ?? "[]"
+                    let settings = (dict["readerSettings"] as? String) ?? ""
+                    let theme = (dict["siteTheme"] as? String) ?? ""
+                    Task { @MainActor in
+                        store.lastWebReaderSettingsJSON = settings
+                        store.lastWebSiteTheme = theme
+                        store.syncFromWebHistoryJSON(raw)
+                    }
+                } else if let raw = message.body as? String {
+                    Task { @MainActor in
+                        store.syncFromWebHistoryJSON(raw)
+                    }
                 }
             case "routeChanged":
                 guard let path = message.body as? String else { return }
                 Task { @MainActor in
-                    store.currentRoute = ParsedRoute.parse(path)
+                    store.updateRoute(path)
                 }
             default:
                 break
@@ -258,16 +310,10 @@ struct WebViewContainer: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             if let path = webView.url?.path {
                 Task { @MainActor in
-                    store.currentRoute = ParsedRoute.parse(path)
+                    store.updateRoute(path)
                 }
             }
-            webView.evaluateJavaScript("try { localStorage.getItem('fanqie_reading_history_v1') || '[]'; } catch(e) { '[]'; }") { [weak self] result, _ in
-                if let raw = result as? String {
-                    Task { @MainActor in
-                        self?.store.syncFromWebHistoryJSON(raw)
-                    }
-                }
-            }
+            webView.evaluateJavaScript("window.__fqShellSnapshot && window.__fqShellSnapshot();", completionHandler: nil)
         }
     }
 }

@@ -51,7 +51,6 @@ struct ContentView: View {
                             .onEnded { value in
                                 let rawX = baseX + value.translation.width
                                 let rawY = baseY + value.translation.height
-                                // Snap gently to nearest side edge so text stays unobstructed
                                 let snappedX = rawX < safeW / 2 ? 32 : safeW - 32
                                 let clampedY = min(max(rawY, 64), safeH - 80)
                                 withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
@@ -97,6 +96,7 @@ struct ContentView: View {
     private var floatingBookshelfButton: some View {
         let isBookInShelf = store.currentBook?.inShelf == true
         return Button {
+            store.requestWebSnapshot()
             showBookshelf = true
         } label: {
             ZStack(alignment: .topTrailing) {

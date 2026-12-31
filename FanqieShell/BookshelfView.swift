@@ -1,4 +1,19 @@
 import SwiftUI
+import UniformTypeIdentifiers
+import UIKit
+
+private struct ShareSheetItem: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+private struct ActivityShareView: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    }
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
 
 struct BookshelfView: View {
     @ObservedObject var store: BookshelfStore
@@ -11,14 +26,11 @@ struct BookshelfView: View {
 
     @State private var selectedTab: Tab = .shelf
     @State private var query: String = ""
+    @State private var shareItem: ShareSheetItem?
+    @State private var showImporter = false
 
-    private var filteredShelf: [BookItem] {
-        filter(store.shelfBooks)
-    }
-
-    private var filteredRecent: [BookItem] {
-        filter(store.recentBooks)
-    }
+    private var filteredShelf: [BookItem] { filter(store.shelfBooks) }
+    private var filteredRecent: [BookItem] { filter(store.recentBooks) }
 
     private func filter(_ list: [BookItem]) -> [BookItem] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -78,9 +90,33 @@ struct BookshelfView: View {
                         Label("首页", systemImage: "house")
                     }
                 }
-                ToolbarItem(placement: .navigationBarTrailing) {
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    Menu {
+                        Button {
+                            if let fileURL = store.makeBackupFileURL() {
+                                shareItem = ShareSheetItem(url: fileURL)
+                            }
+                        } label: {
+                            Label("导出备份（换签迁移）", systemImage: "square.and.arrow.up")
+                        }
+                        Button {
+                            showImporter = true
+                        } label: {
+                            Label("导入备份恢复数据", systemImage: "square.and.arrow.down")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
                     Button("完成") { dismiss() }
                         .fontWeight(.semibold)
+                }
+            }
+            .sheet(item: $shareItem) { item in
+                ActivityShareView(url: item.url)
+            }
+            .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json]) { result in
+                if case .success(let url) = result {
+                    store.importBackup(from: url)
                 }
             }
         }
@@ -91,41 +127,76 @@ struct BookshelfView: View {
     private func currentBookBanner(bookId: String) -> some View {
         let existing = store.currentBook
         let inShelf = existing?.inShelf == true
-        HStack(spacing: 12) {
-            Image(systemName: inShelf ? "bookmark.fill" : "bookmark")
-                .font(.title3)
-                .foregroundColor(inShelf ? .orange : .accentColor)
-                .frame(width: 28)
+        let liveItemId = store.currentRoute.itemId
+        let hasNewerChapter = inShelf && liveItemId != nil && !liveItemId!.isEmpty && existing?.itemId != liveItemId
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(existing?.bookName ?? "当前正在浏览的书籍")
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                Text(inShelf ? "已在书架中，阅读进度自动同步" : "一键收藏到本地书架")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
+        VStack(spacing: 10) {
+            HStack(spacing: 12) {
+                Image(systemName: inShelf ? "bookmark.fill" : "bookmark")
+                    .font(.title3)
+                    .foregroundColor(inShelf ? .orange : .accentColor)
+                    .frame(width: 28)
 
-            Spacer()
-
-            Button {
-                store.toggleCurrentBookInShelf()
-            } label: {
-                if store.isBusyFetchingBook {
-                    ProgressView()
-                        .frame(width: 64)
-                } else {
-                    Text(inShelf ? "移出" : "加入书架")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(inShelf ? Color.secondary.opacity(0.18) : Color.accentColor)
-                        .foregroundColor(inShelf ? .primary : .white)
-                        .clipShape(Capsule())
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(existing?.bookName ?? "当前正在浏览的书籍")
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    if inShelf, let pt = existing?.progressText {
+                        Text("已保存进度：\(pt)")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    } else if inShelf {
+                        Text("已在书架中，阅读进度自动同步")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    } else if liveItemId != nil {
+                        Text("加入书架将同时保存当前章节进度")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    } else {
+                        Text("一键收藏到本地书架")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
                 }
+
+                Spacer()
+
+                Button {
+                    store.toggleCurrentBookInShelf()
+                } label: {
+                    if store.isBusyFetchingBook {
+                        ProgressView()
+                            .frame(width: 64)
+                    } else {
+                        Text(inShelf ? "移出" : "加入书架")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(inShelf ? Color.secondary.opacity(0.18) : Color.accentColor)
+                            .foregroundColor(inShelf ? .primary : .white)
+                            .clipShape(Capsule())
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(store.isBusyFetchingBook)
             }
-            .buttonStyle(.plain)
-            .disabled(store.isBusyFetchingBook)
+
+            if hasNewerChapter {
+                Button {
+                    store.syncCurrentBookToLiveChapter()
+                } label: {
+                    Label("同步为当前正在阅读的章节", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                        .background(Color.orange.opacity(0.16))
+                        .foregroundColor(.orange)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(store.isBusyFetchingBook)
+            }
         }
         .padding(.vertical, 4)
     }
@@ -137,7 +208,7 @@ struct BookshelfView: View {
             dismiss()
         } label: {
             HStack(spacing: 12) {
-                coverView(book.coverURL)
+                coverView(book)
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 4) {
@@ -176,6 +247,10 @@ struct BookshelfView: View {
                                 .font(.caption2)
                                 .foregroundColor(.secondary)
                         }
+                    } else if let progressText = book.progressText {
+                        Text(progressText)
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
                     }
                 }
 
@@ -255,8 +330,8 @@ struct BookshelfView: View {
     }
 
     @ViewBuilder
-    private func coverView(_ rawURL: String) -> some View {
-        if let url = URL(string: rawURL), !rawURL.isEmpty {
+    private func coverView(_ book: BookItem) -> some View {
+        if let url = book.resolvedCoverURL {
             AsyncImage(url: url) { phase in
                 switch phase {
                 case .success(let image):
@@ -290,7 +365,7 @@ struct BookshelfView: View {
             Text(selectedTab == .shelf ? "书架还是空的" : "还没有阅读记录")
                 .font(.subheadline.weight(.medium))
             Text(selectedTab == .shelf
-                 ? "打开任意书籍后点顶部「加入书架」，或在「最近阅读」里点 + 收藏。"
+                 ? "打开任意书籍后点顶部「加入书架」，或在右上角「•••」导入旧版备份。"
                  : "在网页里打开任意章节后，阅读进度会自动记录在这里（突破网页 12 本限制）。")
                 .font(.caption)
                 .foregroundColor(.secondary)

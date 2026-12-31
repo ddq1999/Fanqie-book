@@ -17,9 +17,28 @@ struct BookItem: Identifiable, Codable, Equatable {
 
     var id: String { bookId }
 
+    var resolvedCoverURL: URL? {
+        Self.resolveURL(coverURL)
+    }
+
+    static func resolveURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
+            return URL(string: trimmed)
+        }
+        if trimmed.hasPrefix("/") {
+            return URL(string: "https://api.fanqiecli.com" + trimmed)
+        }
+        return URL(string: trimmed)
+    }
+
     var progressText: String? {
         if let idx = chapterIndex, let total = totalChapters, total > 0 {
             return "第 \(idx + 1) / \(total) 章"
+        }
+        if let idx = chapterIndex {
+            return "第 \(idx + 1) 章"
         }
         return nil
     }
@@ -64,6 +83,15 @@ struct ParsedRoute: Equatable {
     }
 }
 
+struct BookshelfBackup: Codable {
+    var version: Int = 1
+    var exportedAt: TimeInterval
+    var items: [BookItem]
+    var webHistoryJSON: String?
+    var webReaderSettingsJSON: String?
+    var webSiteTheme: String?
+}
+
 private struct WebHistoryEntry: Decodable {
     let book_id: String?
     let book_name: String?
@@ -82,6 +110,8 @@ final class BookshelfStore: ObservableObject {
     @Published private(set) var items: [BookItem] = []
     @Published var currentRoute: ParsedRoute = ParsedRoute(path: "/", bookId: nil, itemId: nil)
     @Published var pendingNavigationURL: URL?
+    @Published var pendingWebRestore: BookshelfBackup?
+    @Published var refreshSnapshotToken: Int = 0
     @Published var isBusyFetchingBook = false
     @Published var toastMessage: String?
 
@@ -89,8 +119,14 @@ final class BookshelfStore: ObservableObject {
     @Published var pageBackgroundColor: Color = Color(red: 250 / 255, green: 248 / 255, blue: 245 / 255)
     @Published var isDarkPage: Bool = false
 
+    // Raw web localStorage snapshot for backup/restore
+    var lastWebHistoryJSON: String = "[]"
+    var lastWebReaderSettingsJSON: String = ""
+    var lastWebSiteTheme: String = ""
+
     private let storageKey = "fanqieshell.bookshelf.v1"
     private var toastTask: Task<Void, Never>?
+    private var activeChapterFetchKey: String?
 
     init() {
         load()
@@ -114,6 +150,10 @@ final class BookshelfStore: ObservableObject {
         return items.first { $0.bookId == bId }
     }
 
+    func requestWebSnapshot() {
+        refreshSnapshotToken &+= 1
+    }
+
     func applyTheme(red: Double, green: Double, blue: Double, isDark: Bool) {
         let clampedR = min(max(red, 0), 1)
         let clampedG = min(max(green, 0), 1)
@@ -125,7 +165,23 @@ final class BookshelfStore: ObservableObject {
         }
     }
 
+    func updateRoute(_ rawPath: String) {
+        let parsed = ParsedRoute.parse(rawPath)
+        guard parsed != currentRoute else { return }
+        currentRoute = parsed
+
+        // Whenever the user navigates to a specific chapter, immediately sync exact chapter metadata
+        if let bookId = parsed.bookId, let itemId = parsed.itemId, !itemId.isEmpty {
+            let key = "\(bookId)|\(itemId)"
+            if activeChapterFetchKey != key {
+                activeChapterFetchKey = key
+                Task { await fetchAndMergeBookAndChapter(bookId: bookId, itemId: itemId, addToShelf: nil, silent: true) }
+            }
+        }
+    }
+
     func syncFromWebHistoryJSON(_ jsonString: String) {
+        lastWebHistoryJSON = jsonString
         guard let data = jsonString.data(using: .utf8),
               let decoded = try? JSONDecoder().decode([WebHistoryEntry].self, from: data) else {
             return
@@ -133,15 +189,17 @@ final class BookshelfStore: ObservableObject {
         var changed = false
         for entry in decoded {
             guard let bookId = entry.book_id, !bookId.isEmpty else { continue }
-            let incomingUpdated = (entry.updated_at ?? 0) > 10_000_000_000
-                ? (entry.updated_at ?? 0) / 1000.0
-                : (entry.updated_at ?? Date().timeIntervalSince1970)
+            let rawTs = entry.updated_at ?? 0
+            let incomingUpdated: TimeInterval = rawTs > 10_000_000_000
+                ? rawTs / 1000.0
+                : (rawTs > 0 ? rawTs : Date().timeIntervalSince1970)
             let incomingName = (entry.book_name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let incomingItemId = entry.item_id ?? ""
+            let isLiveBook = (currentRoute.bookId == bookId)
+            let liveItemId = isLiveBook ? currentRoute.itemId : nil
 
             if let idx = items.firstIndex(where: { $0.bookId == bookId }) {
                 var existing = items[idx]
-                let shouldUpdateProgress = incomingUpdated >= existing.updatedAt
-                    || (existing.itemId.isEmpty && !(entry.item_id ?? "").isEmpty)
                 if !incomingName.isEmpty && existing.bookName != incomingName {
                     existing.bookName = incomingName; changed = true
                 }
@@ -154,9 +212,16 @@ final class BookshelfStore: ObservableObject {
                 if let cover = entry.cover_url, !cover.isEmpty, existing.coverURL != cover {
                     existing.coverURL = cover; changed = true
                 }
-                if shouldUpdateProgress {
-                    if let itemId = entry.item_id, !itemId.isEmpty, existing.itemId != itemId {
-                        existing.itemId = itemId; changed = true
+
+                // Never let a stale web history item overwrite a newer live chapter currently open
+                let matchesLive = (liveItemId == nil || liveItemId == incomingItemId)
+                let newerOrEmpty = incomingUpdated >= existing.updatedAt - 1.0
+                    || existing.itemId.isEmpty
+                    || (liveItemId != nil && incomingItemId == liveItemId)
+
+                if matchesLive && newerOrEmpty && !incomingItemId.isEmpty {
+                    if existing.itemId != incomingItemId {
+                        existing.itemId = incomingItemId; changed = true
                     }
                     if let title = entry.chapter_title, !title.isEmpty, existing.chapterTitle != title {
                         existing.chapterTitle = title; changed = true
@@ -179,7 +244,7 @@ final class BookshelfStore: ObservableObject {
                     author: entry.author ?? "",
                     category: entry.category ?? "",
                     coverURL: entry.cover_url ?? "",
-                    itemId: entry.item_id ?? "",
+                    itemId: incomingItemId,
                     chapterTitle: entry.chapter_title ?? "",
                     chapterIndex: entry.chapter_index,
                     totalChapters: entry.total_chapters,
@@ -192,11 +257,7 @@ final class BookshelfStore: ObservableObject {
             }
         }
         if changed {
-            // Keep up to 200 recent records (shelf books are never evicted)
-            let shelf = items.filter { $0.inShelf }
-            let others = items.filter { !$0.inShelf }.sorted { $0.updatedAt > $1.updatedAt }.prefix(200)
-            items = shelf + others
-            save()
+            trimAndSave()
         }
     }
 
@@ -237,14 +298,31 @@ final class BookshelfStore: ObservableObject {
 
     func toggleCurrentBookInShelf() {
         guard let bookId = currentRoute.bookId else { return }
+        let liveItemId = currentRoute.itemId
         if let idx = items.firstIndex(where: { $0.bookId == bookId }) {
-            toggleShelf(bookId: bookId)
-            if items[idx].inShelf && items[idx].bookName.hasPrefix("书籍 ") {
-                Task { await fetchAndMergeBookDetail(bookId: bookId, addToShelf: true) }
+            let currentlyInShelf = items[idx].inShelf
+            if currentlyInShelf {
+                removeFromShelf(bookId: bookId)
+            } else {
+                // Save to shelf WITH the exact live chapter currently open
+                items[idx].inShelf = true
+                save()
+                if let liveItemId, !liveItemId.isEmpty {
+                    Task { await fetchAndMergeBookAndChapter(bookId: bookId, itemId: liveItemId, addToShelf: true, silent: false) }
+                } else if items[idx].bookName.hasPrefix("书籍 ") || items[idx].coverURL.isEmpty {
+                    Task { await fetchAndMergeBookAndChapter(bookId: bookId, itemId: nil, addToShelf: true, silent: false) }
+                } else {
+                    showToast("已加入书架：\(items[idx].bookName)")
+                }
             }
             return
         }
-        Task { await fetchAndMergeBookDetail(bookId: bookId, addToShelf: true) }
+        Task { await fetchAndMergeBookAndChapter(bookId: bookId, itemId: liveItemId, addToShelf: true, silent: false) }
+    }
+
+    func syncCurrentBookToLiveChapter() {
+        guard let bookId = currentRoute.bookId, let itemId = currentRoute.itemId, !itemId.isEmpty else { return }
+        Task { await fetchAndMergeBookAndChapter(bookId: bookId, itemId: itemId, addToShelf: nil, silent: false) }
     }
 
     func open(url: URL?) {
@@ -252,73 +330,216 @@ final class BookshelfStore: ObservableObject {
         pendingNavigationURL = url
     }
 
-    func fetchAndMergeBookDetail(bookId: String, addToShelf: Bool) async {
-        guard !isBusyFetchingBook else { return }
-        isBusyFetchingBook = true
-        defer { isBusyFetchingBook = false }
+    func fetchAndMergeBookAndChapter(bookId: String, itemId: String?, addToShelf: Bool?, silent: Bool) async {
+        if !silent {
+            isBusyFetchingBook = true
+        }
+        defer {
+            if !silent {
+                isBusyFetchingBook = false
+            }
+        }
 
-        let encoded = bookId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? bookId
-        guard let url = URL(string: "https://api.fanqiecli.com/api/books/\(encoded)") else { return }
+        let encodedBook = bookId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? bookId
+        let detailURL = URL(string: "https://api.fanqiecli.com/api/books/\(encodedBook)")
+        let chapterURL: URL? = {
+            guard let itemId, !itemId.isEmpty else { return nil }
+            let encodedItem = itemId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? itemId
+            return URL(string: "https://api.fanqiecli.com/api/books/\(encodedBook)/chapters/\(encodedItem)")
+        }()
 
-        var title = "书籍 \(bookId)"
-        var author = ""
-        var category = ""
-        var cover = ""
+        var bookName: String?
+        var author: String?
+        var category: String?
+        var coverURL: String?
         var totalChapters: Int?
-        var firstItemId = ""
+        var firstItemId: String?
 
-        if let (data, response) = try? await URLSession.shared.data(from: url),
+        var chapterTitle: String?
+        var chapterIndex: Int?
+
+        if let detailURL,
+           let (data, response) = try? await URLSession.shared.data(from: detailURL),
            let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             let root = (json["book"] as? [String: Any]) ?? (json["data"] as? [String: Any]) ?? json
-            if let v = (root["book_name"] ?? root["title"] ?? root["name"]) as? String, !v.isEmpty {
-                title = v
-            }
-            if let v = root["author"] as? String { author = v }
-            if let v = (root["category"] ?? root["category_name"]) as? String { category = v }
-            if let v = (root["cover_url"] ?? root["thumb_url"] ?? root["cover"]) as? String { cover = v }
+            if let v = (root["book_name"] ?? root["title"] ?? root["name"]) as? String, !v.isEmpty { bookName = v }
+            if let v = root["author"] as? String, !v.isEmpty { author = v }
+            if let v = (root["category"] ?? root["category_name"]) as? String, !v.isEmpty { category = v }
+            if let v = (root["cover_url"] ?? root["thumb_url"] ?? root["cover"]) as? String, !v.isEmpty { coverURL = v }
             if let v = (root["chapter_count"] ?? root["total_chapters"]) as? Int, v > 0 { totalChapters = v }
-            if let chapters = (json["chapters"] as? [[String: Any]]) ?? (root["chapters"] as? [[String: Any]]) {
-                if totalChapters == nil && !chapters.isEmpty { totalChapters = chapters.count }
-                if let first = chapters.first, let fid = first["item_id"] as? String { firstItemId = fid }
-            }
-            if firstItemId.isEmpty, let fid = root["first_chapter_item_id"] as? String {
-                firstItemId = fid
-            }
+            if let fid = root["first_chapter_item_id"] as? String, !fid.isEmpty { firstItemId = fid }
         }
 
+        if let chapterURL,
+           let (data, response) = try? await URLSession.shared.data(from: chapterURL),
+           let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let v = json["title"] as? String, !v.isEmpty { chapterTitle = v }
+            if let v = json["chapter_index"] as? Int { chapterIndex = v }
+            if let v = json["total_chapters"] as? Int, v > 0 { totalChapters = v }
+            if bookName == nil, let v = json["book_name"] as? String, !v.isEmpty { bookName = v }
+        }
+
+        // Only apply chapter info if we either explicitly requested a save or are still on this chapter
+        let now = Date().timeIntervalSince1970
+        let finalTitle: String
         if let idx = items.firstIndex(where: { $0.bookId == bookId }) {
             var existing = items[idx]
-            if !title.hasPrefix("书籍 ") { existing.bookName = title }
-            if !author.isEmpty { existing.author = author }
-            if !category.isEmpty { existing.category = category }
-            if !cover.isEmpty { existing.coverURL = cover }
-            if let total = totalChapters { existing.totalChapters = total }
-            if existing.itemId.isEmpty && !firstItemId.isEmpty { existing.itemId = firstItemId }
-            if addToShelf { existing.inShelf = true }
-            existing.updatedAt = max(existing.updatedAt, Date().timeIntervalSince1970)
+            if let bookName { existing.bookName = bookName }
+            if let author { existing.author = author }
+            if let category { existing.category = category }
+            if let coverURL { existing.coverURL = coverURL }
+            if let totalChapters, totalChapters > 0 { existing.totalChapters = totalChapters }
+
+            if let itemId, !itemId.isEmpty {
+                existing.itemId = itemId
+                if let chapterTitle { existing.chapterTitle = chapterTitle }
+                if let chapterIndex { existing.chapterIndex = chapterIndex }
+                existing.updatedAt = now
+            } else if existing.itemId.isEmpty, let firstItemId {
+                existing.itemId = firstItemId
+            }
+
+            if let addToShelf {
+                existing.inShelf = addToShelf
+            }
             items[idx] = existing
+            finalTitle = existing.bookName
         } else {
-            let item = BookItem(
+            let resolvedItemId = (itemId?.isEmpty == false ? itemId! : (firstItemId ?? ""))
+            let resolvedName = bookName ?? "书籍 \(bookId)"
+            let newItem = BookItem(
                 bookId: bookId,
-                bookName: title,
-                author: author,
-                category: category,
-                coverURL: cover,
-                itemId: currentRoute.itemId ?? firstItemId,
-                chapterTitle: "",
-                chapterIndex: nil,
+                bookName: resolvedName,
+                author: author ?? "",
+                category: category ?? "",
+                coverURL: coverURL ?? "",
+                itemId: resolvedItemId,
+                chapterTitle: chapterTitle ?? "",
+                chapterIndex: chapterIndex,
                 totalChapters: totalChapters,
-                updatedAt: Date().timeIntervalSince1970,
-                inShelf: addToShelf,
+                updatedAt: now,
+                inShelf: addToShelf ?? false,
                 pinned: false
             )
-            items.append(item)
+            items.append(newItem)
+            finalTitle = resolvedName
         }
-        save()
-        if addToShelf {
-            showToast("已加入书架：\(title)")
+
+        trimAndSave()
+        if !silent {
+            if addToShelf == true {
+                if let chIdx = chapterIndex {
+                    showToast("已加入书架：\(finalTitle)（第\(chIdx + 1)章）")
+                } else {
+                    showToast("已加入书架：\(finalTitle)")
+                }
+            } else if let chIdx = chapterIndex {
+                showToast("已更新进度到第 \(chIdx + 1) 章")
+            }
         }
+    }
+
+    // MARK: - Backup & Restore (survives re-signing / new Bundle ID / reinstall)
+
+    func makeBackupFileURL() -> URL? {
+        let backup = BookshelfBackup(
+            version: 1,
+            exportedAt: Date().timeIntervalSince1970,
+            items: items,
+            webHistoryJSON: lastWebHistoryJSON,
+            webReaderSettingsJSON: lastWebReaderSettingsJSON.isEmpty ? nil : lastWebReaderSettingsJSON,
+            webSiteTheme: lastWebSiteTheme.isEmpty ? nil : lastWebSiteTheme
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(backup) else { return nil }
+        let df = DateFormatter()
+        df.dateFormat = "yyyyMMdd-HHmm"
+        let fileURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fanqie-bookshelf-\(df.string(from: Date())).json")
+        do {
+            try data.write(to: fileURL, options: .atomic)
+            return fileURL
+        } catch {
+            showToast("导出失败：\(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    func importBackup(from url: URL) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url),
+              let backup = try? JSONDecoder().decode(BookshelfBackup.self, from: data) else {
+            showToast("导入失败：备份文件格式不正确")
+            return
+        }
+
+        var mergedCount = 0
+        for incoming in backup.items {
+            if let idx = items.firstIndex(where: { $0.bookId == incoming.bookId }) {
+                var existing = items[idx]
+                if incoming.inShelf { existing.inShelf = true }
+                if incoming.pinned { existing.pinned = true }
+                if incoming.updatedAt > existing.updatedAt || existing.itemId.isEmpty {
+                    if !incoming.itemId.isEmpty { existing.itemId = incoming.itemId }
+                    if !incoming.chapterTitle.isEmpty { existing.chapterTitle = incoming.chapterTitle }
+                    if incoming.chapterIndex != nil { existing.chapterIndex = incoming.chapterIndex }
+                    if let t = incoming.totalChapters, t > 0 { existing.totalChapters = t }
+                    existing.updatedAt = max(existing.updatedAt, incoming.updatedAt)
+                }
+                if existing.bookName.hasPrefix("书籍 ") && !incoming.bookName.isEmpty {
+                    existing.bookName = incoming.bookName
+                }
+                if existing.author.isEmpty && !incoming.author.isEmpty { existing.author = incoming.author }
+                if existing.category.isEmpty && !incoming.category.isEmpty { existing.category = incoming.category }
+                if existing.coverURL.isEmpty && !incoming.coverURL.isEmpty { existing.coverURL = incoming.coverURL }
+                items[idx] = existing
+            } else {
+                items.append(incoming)
+            }
+            mergedCount += 1
+        }
+        trimAndSave()
+
+        // Also restore web localStorage history/settings/theme so the site matches!
+        pendingWebRestore = buildMergedWebRestore(from: backup)
+        showToast("已导入 \(mergedCount) 本书籍及阅读进度")
+    }
+
+    private func buildMergedWebRestore(from backup: BookshelfBackup) -> BookshelfBackup {
+        let top12 = items
+            .sorted { $0.updatedAt > $1.updatedAt }
+            .prefix(12)
+            .map { b -> [String: Any] in
+                var dict: [String: Any] = [
+                    "book_id": b.bookId,
+                    "book_name": b.bookName,
+                    "author": b.author,
+                    "category": b.category,
+                    "cover_url": b.coverURL,
+                    "item_id": b.itemId,
+                    "chapter_title": b.chapterTitle,
+                    "total_chapters": b.totalChapters ?? 0,
+                    "updated_at": Int64(b.updatedAt * 1000)
+                ]
+                if let ci = b.chapterIndex {
+                    dict["chapter_index"] = ci
+                }
+                return dict
+            }
+        let historyData = try? JSONSerialization.data(withJSONObject: top12)
+        let mergedHistoryJSON = historyData.flatMap { String(data: $0, encoding: .utf8) } ?? backup.webHistoryJSON
+        return BookshelfBackup(
+            version: 1,
+            exportedAt: Date().timeIntervalSince1970,
+            items: items,
+            webHistoryJSON: mergedHistoryJSON,
+            webReaderSettingsJSON: backup.webReaderSettingsJSON,
+            webSiteTheme: backup.webSiteTheme
+        )
     }
 
     func showToast(_ message: String) {
@@ -327,12 +548,19 @@ final class BookshelfStore: ObservableObject {
             toastMessage = message
         }
         toastTask = Task {
-            try? await Task.sleep(nanoseconds: 1_900_000_000)
+            try? await Task.sleep(nanoseconds: 2_100_000_000)
             guard !Task.isCancelled else { return }
             withAnimation(.easeIn(duration: 0.25)) {
                 self.toastMessage = nil
             }
         }
+    }
+
+    private func trimAndSave() {
+        let shelf = items.filter { $0.inShelf }
+        let others = items.filter { !$0.inShelf }.sorted { $0.updatedAt > $1.updatedAt }.prefix(200)
+        items = shelf + others
+        save()
     }
 
     private func load() {
