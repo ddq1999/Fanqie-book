@@ -324,6 +324,156 @@ struct BookItem: Identifiable, Codable, Equatable {
     }
 }
 
+// MARK: - Book Source Models
+
+struct BookSourceItem: Identifiable, Codable, Equatable, Hashable {
+    var id: String
+    var name: String
+    var baseURL: String
+    var note: String
+    var isEnabled: Bool
+    var isBuiltIn: Bool
+    var customHeaders: [String: String]?
+    var lastCheckOK: Bool?
+    var lastLatencyMs: Int?
+    var lastCheckMessage: String?
+    var lastCheckedAt: TimeInterval?
+    var createdAt: TimeInterval
+
+    init(
+        id: String,
+        name: String,
+        baseURL: String,
+        note: String = "",
+        isEnabled: Bool = true,
+        isBuiltIn: Bool = false,
+        customHeaders: [String: String]? = nil,
+        lastCheckOK: Bool? = nil,
+        lastLatencyMs: Int? = nil,
+        lastCheckMessage: String? = nil,
+        lastCheckedAt: TimeInterval? = nil,
+        createdAt: TimeInterval = Date().timeIntervalSince1970
+    ) {
+        self.id = id
+        self.name = name
+        self.baseURL = baseURL
+        self.note = note
+        self.isEnabled = isEnabled
+        self.isBuiltIn = isBuiltIn
+        self.customHeaders = customHeaders
+        self.lastCheckOK = lastCheckOK
+        self.lastLatencyMs = lastLatencyMs
+        self.lastCheckMessage = lastCheckMessage
+        self.lastCheckedAt = lastCheckedAt
+        self.createdAt = createdAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString
+        baseURL = (try? c.decode(String.self, forKey: .baseURL)) ?? ""
+        let rawName = (try? c.decode(String.self, forKey: .name)) ?? ""
+        let host = URL(string: Self.normalizeURL(baseURL))?.host
+        name = rawName.isEmpty ? (host ?? "未命名书源") : rawName
+        note = (try? c.decode(String.self, forKey: .note)) ?? ""
+        isEnabled = (try? c.decode(Bool.self, forKey: .isEnabled)) ?? true
+        isBuiltIn = (try? c.decode(Bool.self, forKey: .isBuiltIn)) ?? false
+        customHeaders = try? c.decodeIfPresent([String: String].self, forKey: .customHeaders)
+        lastCheckOK = try? c.decodeIfPresent(Bool.self, forKey: .lastCheckOK)
+        lastLatencyMs = try? c.decodeIfPresent(Int.self, forKey: .lastLatencyMs)
+        lastCheckMessage = try? c.decodeIfPresent(String.self, forKey: .lastCheckMessage)
+        lastCheckedAt = try? c.decodeIfPresent(TimeInterval.self, forKey: .lastCheckedAt)
+        createdAt = (try? c.decode(TimeInterval.self, forKey: .createdAt)) ?? Date().timeIntervalSince1970
+    }
+
+    var normalizedBaseURL: String {
+        Self.normalizeURL(baseURL)
+    }
+
+    var hostLabel: String {
+        let normalized = normalizedBaseURL
+        if let u = URL(string: normalized), let host = u.host, !host.isEmpty {
+            if let port = u.port { return "\(host):\(port)" }
+            return host
+        }
+        return normalized
+    }
+
+    var validHeaderCount: Int {
+        customHeaders?.filter {
+            !$0.key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }.count ?? 0
+    }
+
+    var lastCheckedText: String? {
+        guard let ts = lastCheckedAt, ts > 0 else { return nil }
+        let date = Date(timeIntervalSince1970: ts)
+        if Date().timeIntervalSince(date) < 10 {
+            return "刚刚检测"
+        }
+        let f = RelativeDateTimeFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.unitsStyle = .short
+        return f.localizedString(for: date, relativeTo: Date()) + "检测"
+    }
+
+    static func normalizeURL(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return "" }
+        if !s.contains("://") {
+            s = "https://" + s
+        }
+        while s.hasSuffix("/") {
+            s.removeLast()
+        }
+        return s
+    }
+
+    static func isValidBaseURL(_ raw: String) -> Bool {
+        let normalized = normalizeURL(raw)
+        guard let u = URL(string: normalized),
+              let scheme = u.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              let host = u.host,
+              !host.isEmpty else {
+            return false
+        }
+        return host.contains(".") || host == "localhost" || host.hasPrefix("[")
+    }
+
+    static let builtInId = "builtin-fanqiecli"
+
+    static func builtInDefault() -> BookSourceItem {
+        BookSourceItem(
+            id: builtInId,
+            name: "番茄CLI 默认源",
+            baseURL: BookSourceClient.defaultBaseURL,
+            note: "官方公开服务，支持书城、正文、插图与段评",
+            isEnabled: true,
+            isBuiltIn: true,
+            customHeaders: nil,
+            lastCheckOK: nil,
+            lastLatencyMs: nil,
+            lastCheckMessage: nil,
+            lastCheckedAt: nil,
+            createdAt: 0
+        )
+    }
+}
+
+struct SourceCheckResult: Equatable {
+    let ok: Bool
+    let latencyMs: Int?
+    let message: String
+    let checkedAt: TimeInterval
+}
+
+struct BookSourceExportFile: Codable {
+    var version: Int = 1
+    var exportedAt: TimeInterval
+    var sources: [BookSourceItem]
+}
+
 struct BookshelfBackup: Codable {
     var version: Int = 2
     var exportedAt: TimeInterval
@@ -331,6 +481,8 @@ struct BookshelfBackup: Codable {
     var webHistoryJSON: String?
     var webReaderSettingsJSON: String?
     var webSiteTheme: String?
+    var sources: [BookSourceItem]?
+    var activeSourceId: String?
 }
 
 struct ReaderLaunchContext: Identifiable, Equatable {

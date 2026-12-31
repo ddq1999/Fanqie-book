@@ -6,27 +6,71 @@ final class BookSourceClient {
 
     private let session: URLSession
     private let cacheDir: URL
+    private let lock = NSLock()
+    private var activeBaseURLStorage: String = defaultBaseURL
+    private var activeHeadersStorage: [String: String] = [:]
+
+    private static let defaultHeaders: [String: String] = [
+        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15",
+        "Origin": "https://fanqiecli.com",
+        "Referer": "https://fanqiecli.com/"
+    ]
 
     private init() {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 15
         cfg.timeoutIntervalForResource = 30
-        cfg.httpAdditionalHeaders = [
-            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15",
-            "Origin": "https://fanqiecli.com",
-            "Referer": "https://fanqiecli.com/"
-        ]
         session = URLSession(configuration: cfg)
 
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
         cacheDir = caches.appendingPathComponent("fq_chapters_cache", isDirectory: true)
         try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+
+        let saved = UserDefaults.standard.string(forKey: "fanqieshell.source.baseURL") ?? ""
+        let normalized = BookSourceItem.normalizeURL(saved)
+        if !normalized.isEmpty {
+            activeBaseURLStorage = normalized
+        }
+    }
+
+    func applyActiveSource(baseURL: String, customHeaders: [String: String]?) {
+        let normalized = BookSourceItem.normalizeURL(baseURL)
+        let cleanedHeaders = Self.sanitizeHeaders(customHeaders)
+        lock.lock()
+        activeBaseURLStorage = normalized.isEmpty ? Self.defaultBaseURL : normalized
+        activeHeadersStorage = cleanedHeaders
+        lock.unlock()
+    }
+
+    static func sanitizeHeaders(_ headers: [String: String]?) -> [String: String] {
+        guard let headers else { return [:] }
+        var out: [String: String] = [:]
+        for (k, v) in headers {
+            let ck = k.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cv = v.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !ck.isEmpty && !cv.isEmpty {
+                out[ck] = cv
+            }
+        }
+        return out
     }
 
     var baseURL: String {
-        let saved = UserDefaults.standard.string(forKey: "fanqieshell.source.baseURL")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let raw = saved.isEmpty ? Self.defaultBaseURL : saved
-        return raw.hasSuffix("/") ? String(raw.dropLast()) : raw
+        lock.lock()
+        let current = activeBaseURLStorage
+        lock.unlock()
+        return current
+    }
+
+    private var currentHeaders: [String: String] {
+        lock.lock()
+        let custom = activeHeadersStorage
+        lock.unlock()
+        var merged = Self.defaultHeaders
+        for (k, v) in custom {
+            merged[k] = v
+        }
+        return merged
     }
 
     func resolveImageURL(_ raw: String) -> URL? {
@@ -41,6 +85,16 @@ final class BookSourceClient {
         return URL(string: trimmed)
     }
 
+    private func makeRequest(for url: URL, headers: [String: String]? = nil, timeout: TimeInterval = 15) -> URLRequest {
+        var req = URLRequest(url: url, timeoutInterval: timeout)
+        req.httpMethod = "GET"
+        let effective = headers ?? currentHeaders
+        for (k, v) in effective {
+            req.setValue(v, forHTTPHeaderField: k)
+        }
+        return req
+    }
+
     private func url(for path: String) throws -> URL {
         guard let u = URL(string: baseURL + path) else {
             throw URLError(.badURL)
@@ -50,12 +104,120 @@ final class BookSourceClient {
 
     private func fetch<T: Decodable>(_ type: T.Type, path: String) async throws -> T {
         let u = try url(for: path)
-        let (data, response) = try await session.data(from: u)
+        let req = makeRequest(for: u)
+        let (data, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw URLError(.badServerResponse)
         }
         return try JSONDecoder().decode(T.self, from: data)
     }
+
+    // MARK: - Connectivity / Health Test
+
+    func testSource(baseURL rawBase: String, customHeaders: [String: String]?) async -> SourceCheckResult {
+        let checkedAt = Date().timeIntervalSince1970
+        let normalized = BookSourceItem.normalizeURL(rawBase)
+        guard BookSourceItem.isValidBaseURL(normalized) else {
+            return SourceCheckResult(ok: false, latencyMs: nil, message: "地址格式无效", checkedAt: checkedAt)
+        }
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 8
+        cfg.timeoutIntervalForResource = 10
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        let testSession = URLSession(configuration: cfg)
+        defer { testSession.invalidateAndCancel() }
+
+        var headers = Self.defaultHeaders
+        for (k, v) in Self.sanitizeHeaders(customHeaders) {
+            headers[k] = v
+        }
+
+        // Prefer /api/health, fallback to /api/home for compatible custom mirrors
+        guard let healthURL = URL(string: normalized + "/api/health") else {
+            return SourceCheckResult(ok: false, latencyMs: nil, message: "地址格式无效", checkedAt: checkedAt)
+        }
+
+        let start = CFAbsoluteTimeGetCurrent()
+        do {
+            let (data, response) = try await testSession.data(for: makeRequest(for: healthURL, headers: headers, timeout: 8))
+            let ms = max(1, Int(((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded()))
+            guard let http = response as? HTTPURLResponse else {
+                return SourceCheckResult(ok: false, latencyMs: ms, message: "响应异常", checkedAt: checkedAt)
+            }
+            if (200...299).contains(http.statusCode) {
+                if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let status = obj["status"] as? String {
+                    let msg = status.lowercased() == "ok" ? "健康接口正常" : "状态：\(status)"
+                    return SourceCheckResult(ok: true, latencyMs: ms, message: msg, checkedAt: checkedAt)
+                }
+                return SourceCheckResult(ok: true, latencyMs: ms, message: "HTTP \(http.statusCode) 正常", checkedAt: checkedAt)
+            }
+            if http.statusCode == 404 || http.statusCode == 405 {
+                return await testHomeFallback(session: testSession, baseURL: normalized, headers: headers)
+            }
+            return SourceCheckResult(ok: false, latencyMs: ms, message: httpErrorText(http.statusCode), checkedAt: checkedAt)
+        } catch {
+            let ms = max(1, Int(((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded()))
+            return SourceCheckResult(ok: false, latencyMs: ms, message: networkErrorText(error), checkedAt: checkedAt)
+        }
+    }
+
+    private func testHomeFallback(session: URLSession, baseURL: String, headers: [String: String]) async -> SourceCheckResult {
+        let checkedAt = Date().timeIntervalSince1970
+        guard let homeURL = URL(string: baseURL + "/api/home") else {
+            return SourceCheckResult(ok: false, latencyMs: nil, message: "地址格式无效", checkedAt: checkedAt)
+        }
+        let start = CFAbsoluteTimeGetCurrent()
+        do {
+            let (data, response) = try await session.data(for: makeRequest(for: homeURL, headers: headers, timeout: 8))
+            let ms = max(1, Int(((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded()))
+            guard let http = response as? HTTPURLResponse else {
+                return SourceCheckResult(ok: false, latencyMs: ms, message: "响应异常", checkedAt: checkedAt)
+            }
+            if (200...299).contains(http.statusCode) {
+                if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   obj["books"] != nil {
+                    return SourceCheckResult(ok: true, latencyMs: ms, message: "书城接口兼容", checkedAt: checkedAt)
+                }
+                return SourceCheckResult(ok: false, latencyMs: ms, message: "返回数据格式不兼容", checkedAt: checkedAt)
+            }
+            return SourceCheckResult(ok: false, latencyMs: ms, message: httpErrorText(http.statusCode), checkedAt: checkedAt)
+        } catch {
+            let ms = max(1, Int(((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded()))
+            return SourceCheckResult(ok: false, latencyMs: ms, message: networkErrorText(error), checkedAt: checkedAt)
+        }
+    }
+
+    private func httpErrorText(_ code: Int) -> String {
+        switch code {
+        case 401: return "HTTP 401 需要鉴权"
+        case 403: return "HTTP 403 拒绝访问"
+        case 404: return "HTTP 404 接口不存在"
+        case 429: return "HTTP 429 请求过于频繁"
+        case 500...599: return "HTTP \(code) 服务异常"
+        default: return "HTTP \(code)"
+        }
+    }
+
+    private func networkErrorText(_ error: Error) -> String {
+        if let uerr = error as? URLError {
+            switch uerr.code {
+            case .timedOut: return "连接超时"
+            case .cannotFindHost, .dnsLookupFailed: return "域名无法解析"
+            case .cannotConnectToHost: return "无法连接服务器"
+            case .notConnectedToInternet: return "当前无网络"
+            case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateHasUnknownRoot:
+                return "SSL 证书校验失败"
+            case .networkConnectionLost: return "网络连接中断"
+            case .badURL, .unsupportedURL: return "地址格式错误"
+            default: return uerr.localizedDescription
+            }
+        }
+        return error.localizedDescription
+    }
+
+    // MARK: - API Methods
 
     func fetchHome() async throws -> HomeResponse {
         try await fetch(HomeResponse.self, path: "/api/home")
@@ -88,7 +250,8 @@ final class BookSourceClient {
         let bid = bookId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? bookId
         let iid = itemId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? itemId
         let u = try url(for: "/api/books/\(bid)/chapters/\(iid)")
-        let (data, response) = try await session.data(from: u)
+        let req = makeRequest(for: u)
+        let (data, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw URLError(.badServerResponse)
         }

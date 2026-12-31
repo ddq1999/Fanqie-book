@@ -5,7 +5,15 @@ struct SettingsView: View {
     @ObservedObject var store: BookshelfStore
     @State private var cacheText = ""
     @State private var showImporter = false
-    @State private var exportURL: URL?
+    @State private var showAddSource = false
+
+    private var activeStatusColor: Color {
+        switch store.activeSource.lastCheckOK {
+        case .some(true): return .green
+        case .some(false): return .red
+        case .none: return .secondary.opacity(0.45)
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -37,15 +45,67 @@ struct SettingsView: View {
                     Toggle("阅读时保持屏幕常亮", isOn: $store.keepScreenAwake)
                 }
 
-                Section("书源配置") {
-                    TextField("API 根地址", text: $store.sourceBaseURL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-                    Button("恢复默认书源") {
-                        store.sourceBaseURL = BookSourceClient.defaultBaseURL
-                        store.showToast("已恢复默认书源")
+                Section {
+                    NavigationLink {
+                        BookSourcesView(store: store)
+                    } label: {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(ReaderTheme.accent.opacity(0.14))
+                                    .frame(width: 34, height: 34)
+                                Image(systemName: "server.rack")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundColor(ReaderTheme.accent)
+                            }
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(store.activeSource.name)
+                                        .font(.subheadline.weight(.semibold))
+                                        .lineLimit(1)
+                                    Circle()
+                                        .fill(activeStatusColor)
+                                        .frame(width: 6, height: 6)
+                                }
+                                Text(store.activeSource.hostLabel)
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+
+                            Spacer(minLength: 4)
+
+                            VStack(alignment: .trailing, spacing: 2) {
+                                if let ok = store.activeSource.lastCheckOK {
+                                    if ok, let ms = store.activeSource.lastLatencyMs {
+                                        Text("\(ms) ms")
+                                            .font(.caption2.weight(.semibold).monospacedDigit())
+                                            .foregroundColor(ms < 400 ? .green : (ms < 1000 ? .orange : .red))
+                                    } else {
+                                        Text("异常")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundColor(.red)
+                                    }
+                                }
+                                Text("\(store.enabledSources.count)/\(store.sources.count) 启用")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 2)
                     }
+
+                    Button {
+                        showAddSource = true
+                    } label: {
+                        Label("添加书源", systemImage: "plus.circle.fill")
+                            .foregroundColor(ReaderTheme.accent)
+                    }
+                } header: {
+                    Text("书源配置")
+                } footer: {
+                    Text("点击上方当前书源进入「书源管理」，支持切换、测速、编辑、排序及导入导出。")
                 }
 
                 Section("缓存与数据") {
@@ -70,7 +130,7 @@ struct SettingsView: View {
                     HStack {
                         Text("版本")
                         Spacer()
-                        Text("\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.2") (Build \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "7"))").foregroundColor(.secondary)
+                        Text("\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.7") (Build \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "12"))").foregroundColor(.secondary)
                     }
                 }
             }
@@ -89,6 +149,9 @@ struct SettingsView: View {
                         store.showToast(msg)
                     }
                 )
+            }
+            .sheet(isPresented: $showAddSource) {
+                BookSourceEditorSheet(store: store, context: .add)
             }
         }
     }

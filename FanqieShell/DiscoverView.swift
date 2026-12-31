@@ -79,11 +79,28 @@ struct DiscoverView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 48)
                     } else if let errorMsg, displayedBooks.isEmpty {
-                        VStack(spacing: 10) {
+                        VStack(spacing: 12) {
                             Text(errorMsg).font(.footnote).foregroundColor(.secondary)
-                            Button("重试") { Task { await loadHome() } }
+                            HStack(spacing: 10) {
+                                Button("重试") {
+                                    Task {
+                                        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                            await loadHome()
+                                        } else {
+                                            await runSearch()
+                                        }
+                                    }
+                                }
                                 .buttonStyle(.borderedProminent)
                                 .tint(ReaderTheme.accent)
+
+                                NavigationLink {
+                                    BookSourcesView(store: store)
+                                } label: {
+                                    Text("管理书源")
+                                }
+                                .buttonStyle(.bordered)
+                            }
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 48)
@@ -173,6 +190,20 @@ struct DiscoverView: View {
         }
         .task {
             if homeBooks.isEmpty { await loadHome() }
+        }
+        .onChange(of: store.sourceRevision) { _ in
+            homeBooks = []
+            categories = []
+            hotWords = []
+            searchResults = []
+            selectedCategory = "全部"
+            Task {
+                if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    await loadHome()
+                } else {
+                    await runSearch()
+                }
+            }
         }
     }
 

@@ -59,7 +59,7 @@ struct ContentView: View {
         }
         .onOpenURL { url in
             if url.isFileURL {
-                store.importBackup(from: url)
+                store.importJSONSmartly(from: url)
             }
         }
     }
