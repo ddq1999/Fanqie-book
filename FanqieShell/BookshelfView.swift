@@ -212,7 +212,7 @@ struct BookshelfView: View {
                             .foregroundColor(.secondary)
                     }
                 }
-                .aspectRatio(3 / 4, contentMode: .fit)
+                .aspectRatio(0.75, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay(alignment: .topLeading) {
                     if book.pinned {
