@@ -1,9 +1,11 @@
 import SwiftUI
 import UIKit
 
-/// Hardware-accelerated 3D book-cover closing transition inspired by official Fanqie Novel.
-/// Drives `CATransform3D` directly on CoreAnimation layers inside `UIPanGestureRecognizer`
-/// so SwiftUI NEVER re-renders during drag -> locked 60/120fps silky smooth interaction.
+/// Hardware-accelerated 3D book-cover closing transition matching the official Fanqie Novel video:
+/// - Front cover's RIGHT edge (spine) is mathematically locked to the LEFT edge of the shrinking reader page.
+/// - As you swipe right from the left edge, the cover swings closed (+78° -> 0° flat) while the whole book
+///   scales down to reveal your real bookshelf underneath (100% reversible 1:1 at 60/120fps CoreAnimation).
+/// - On release/dismiss, the flat cover flies and shrinks straight onto its exact bookshelf cover slot.
 struct BookCoverReaderHost: UIViewControllerRepresentable {
     let launch: ReaderLaunchContext
     @ObservedObject var store: BookshelfStore
@@ -14,7 +16,6 @@ struct BookCoverReaderHost: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: BookCoverContainerViewController, context: Context) {
-        // Keep dark mode synced cleanly with background scrim tint if user toggles inside reader
         uiViewController.updateTheme(isDark: store.isDarkMode)
     }
 }
@@ -25,14 +26,16 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
     private let onDismiss: () -> Void
 
     private let scrimView = UIView()
-    private let readerContainer = UIView()
+    private let readerShadowWrapper = UIView()
+    private let readerClipView = UIView()
+
+    // Cover hinged on its RIGHT edge (spine) attached flush to the reader page's left edge
     private let bookCardView = UIView()
     private let bookCoverImageView = UIImageView()
     private let fallbackCoverView = UIView()
     private let fallbackTitleLabel = UILabel()
     private let fallbackAuthorLabel = UILabel()
-    private let spineShadowLayer = CAGradientLayer()
-    private let pageEdgeView = UIView()
+    private let spineCreaseLayer = CAGradientLayer()
 
     private var hostingController: UIHostingController<ReaderView>!
     private var isDark: Bool
@@ -70,14 +73,21 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
         scrimView.isUserInteractionEnabled = false
         view.addSubview(scrimView)
 
-        // 2. Reader content container (transformed directly via GPU layer)
-        readerContainer.backgroundColor = .clear
-        readerContainer.layer.shadowColor = UIColor.black.cgColor
-        readerContainer.layer.shadowOffset = CGSize(width: -8, height: 0)
-        readerContainer.layer.shadowRadius = 18
-        readerContainer.layer.shadowOpacity = 0
-        readerContainer.layer.allowsEdgeAntialiasing = true
-        view.addSubview(readerContainer)
+        // 2. Reader page container anchored at LEFT-CENTER (0.0, 0.5) so spine X is exact!
+        readerShadowWrapper.backgroundColor = .clear
+        readerShadowWrapper.layer.anchorPoint = CGPoint(x: 0.0, y: 0.5)
+        readerShadowWrapper.layer.shadowColor = UIColor.black.cgColor
+        readerShadowWrapper.layer.shadowOffset = CGSize(width: 6, height: 10)
+        readerShadowWrapper.layer.shadowRadius = 20
+        readerShadowWrapper.layer.shadowOpacity = 0
+        readerShadowWrapper.layer.allowsEdgeAntialiasing = true
+        view.addSubview(readerShadowWrapper)
+
+        readerClipView.backgroundColor = .clear
+        readerClipView.layer.masksToBounds = true
+        readerClipView.layer.cornerCurve = .continuous
+        readerClipView.layer.cornerRadius = 0
+        readerShadowWrapper.addSubview(readerClipView)
 
         let readerView = ReaderView(
             launch: launch,
@@ -89,23 +99,22 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
         let host = UIHostingController(rootView: readerView)
         host.view.backgroundColor = .clear
         addChild(host)
-        readerContainer.addSubview(host.view)
+        readerClipView.addSubview(host.view)
         host.didMove(toParent: self)
         self.hostingController = host
 
-        // 3. 3D Hardcover Book Cover overlay (hidden until swipe/close begins -> zero idle cost)
+        // 3. 3D Front Cover hinged on RIGHT edge (1.0, 0.5) glued to reader page's left edge
         setupBookCardView()
         view.addSubview(bookCardView)
         bookCardView.isHidden = true
 
-        // 4. Left-edge pan gesture (works up to 34pt from left edge, zero delay for vertical scroll)
+        // 4. Native left-edge pan gesture (36pt zone, zero delay for vertical scrolling)
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handleEdgePan(_:)))
         pan.maximumNumberOfTouches = 1
         pan.cancelsTouchesInView = true
         pan.delegate = self
         view.addGestureRecognizer(pan)
 
-        // 5. Preload cover image immediately so swipe never waits for network
         preloadCoverImage()
     }
 
@@ -115,8 +124,11 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
         scrimView.frame = bounds
 
         if !isPanActive && !isDismissing {
-            readerContainer.frame = bounds
-            hostingController.view.frame = readerContainer.bounds
+            readerShadowWrapper.bounds = bounds
+            readerShadowWrapper.layer.position = CGPoint(x: 0, y: bounds.height * 0.5)
+            readerShadowWrapper.layer.transform = CATransform3DIdentity
+            readerClipView.frame = bounds
+            hostingController.view.frame = readerClipView.bounds
             layoutBookCardGeometry(for: bounds.size)
         }
     }
@@ -126,21 +138,23 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
         guard !hasAppearedOnce else { return }
         hasAppearedOnce = true
 
-        // Crisp, instant slide-in open transition from the right
+        // Snappy open transition
         let w = max(view.bounds.width, 320)
-        readerContainer.layer.transform = CATransform3DMakeTranslation(w * 0.24, 0, 0)
-        readerContainer.alpha = 0
+        let h = max(view.bounds.height, 640)
+        readerShadowWrapper.bounds = view.bounds
+        readerShadowWrapper.layer.position = CGPoint(x: w * 0.20, y: h * 0.5)
+        readerShadowWrapper.alpha = 0
         scrimView.alpha = 0
         UIView.animate(
-            withDuration: 0.24,
+            withDuration: 0.22,
             delay: 0,
             usingSpringWithDamping: 0.94,
             initialSpringVelocity: 0.2,
             options: [.curveEaseOut, .allowUserInteraction]
         ) {
-            self.readerContainer.layer.transform = CATransform3DIdentity
-            self.readerContainer.alpha = 1
-            self.scrimView.alpha = 0.52
+            self.readerShadowWrapper.layer.position = CGPoint(x: 0, y: h * 0.5)
+            self.readerShadowWrapper.alpha = 1
+            self.scrimView.alpha = 0.55
         }
     }
 
@@ -148,39 +162,35 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
         self.isDark = isDark
     }
 
-    // MARK: - 3D Book Card Setup
+    // MARK: - Cover Card Setup
 
     private func setupBookCardView() {
         bookCardView.backgroundColor = .clear
         bookCardView.isUserInteractionEnabled = false
-        bookCardView.layer.anchorPoint = CGPoint(x: 0.0, y: 0.5)
+        // RIGHT-edge hinge so the cover's right spine locks seamlessly onto the reader page's left edge
+        bookCardView.layer.anchorPoint = CGPoint(x: 1.0, y: 0.5)
         bookCardView.layer.allowsEdgeAntialiasing = true
         bookCardView.layer.shadowColor = UIColor.black.cgColor
-        bookCardView.layer.shadowOffset = CGSize(width: -10, height: 10)
-        bookCardView.layer.shadowRadius = 22
-        bookCardView.layer.shadowOpacity = 0.42
+        bookCardView.layer.shadowOffset = CGSize(width: -6, height: 10)
+        bookCardView.layer.shadowRadius = 18
+        bookCardView.layer.shadowOpacity = 0.36
 
-        // White/cream page-stack right edge bevel (gives real hardcover thickness like Fanqie)
-        pageEdgeView.backgroundColor = UIColor(white: 0.96, alpha: 1)
-        pageEdgeView.layer.cornerRadius = 10
-        pageEdgeView.layer.borderColor = UIColor.black.withAlphaComponent(0.08).cgColor
-        pageEdgeView.layer.borderWidth = 0.5
-        pageEdgeView.layer.masksToBounds = true
-        bookCardView.addSubview(pageEdgeView)
-
-        // Cover image container
         bookCoverImageView.contentMode = .scaleAspectFill
         bookCoverImageView.clipsToBounds = true
         bookCoverImageView.layer.cornerRadius = 10
-        bookCoverImageView.backgroundColor = UIColor(red: 0.16, green: 0.16, blue: 0.19, alpha: 1)
+        bookCoverImageView.layer.cornerCurve = .continuous
+        bookCoverImageView.layer.borderColor = UIColor.white.withAlphaComponent(0.28).cgColor
+        bookCoverImageView.layer.borderWidth = 0.75
+        bookCoverImageView.backgroundColor = UIColor(white: 0.95, alpha: 1)
         bookCardView.addSubview(bookCoverImageView)
 
-        // Stylish typographic fallback cover (shown cleanly if remote image isn't cached yet)
+        // Clean typographic fallback cover while image loads or if missing
         fallbackCoverView.layer.cornerRadius = 10
+        fallbackCoverView.layer.cornerCurve = .continuous
         fallbackCoverView.clipsToBounds = true
         let grad = CAGradientLayer()
         grad.colors = [
-            UIColor(red: 0.20, green: 0.18, blue: 0.16, alpha: 1).cgColor,
+            UIColor(red: 0.21, green: 0.19, blue: 0.17, alpha: 1).cgColor,
             UIColor(red: 0.11, green: 0.11, blue: 0.13, alpha: 1).cgColor
         ]
         grad.startPoint = CGPoint(x: 0, y: 0)
@@ -195,71 +205,72 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
         fallbackCoverView.addSubview(accentBar)
 
         fallbackTitleLabel.text = launch.bookName
-        fallbackTitleLabel.textColor = UIColor(white: 0.94, alpha: 1)
-        fallbackTitleLabel.font = UIFont.systemFont(ofSize: 28, weight: .bold)
+        fallbackTitleLabel.textColor = UIColor(white: 0.95, alpha: 1)
+        fallbackTitleLabel.font = UIFont.systemFont(ofSize: 24, weight: .bold)
         fallbackTitleLabel.numberOfLines = 4
         fallbackTitleLabel.textAlignment = .center
         fallbackCoverView.addSubview(fallbackTitleLabel)
 
         fallbackAuthorLabel.text = launch.author
-        fallbackAuthorLabel.textColor = UIColor(white: 0.68, alpha: 1)
-        fallbackAuthorLabel.font = UIFont.systemFont(ofSize: 15, weight: .medium)
+        fallbackAuthorLabel.textColor = UIColor(white: 0.70, alpha: 1)
+        fallbackAuthorLabel.font = UIFont.systemFont(ofSize: 14, weight: .medium)
         fallbackAuthorLabel.numberOfLines = 1
         fallbackAuthorLabel.textAlignment = .center
         fallbackCoverView.addSubview(fallbackAuthorLabel)
 
         bookCardView.addSubview(fallbackCoverView)
 
-        // Subtle left-spine crease shading on top of cover
-        spineShadowLayer.colors = [
-            UIColor.black.withAlphaComponent(0.28).cgColor,
-            UIColor.white.withAlphaComponent(0.14).cgColor,
-            UIColor.clear.cgColor
+        // Subtle spine fold highlight/shadow along the RIGHT edge (where it attaches to the page)
+        spineCreaseLayer.colors = [
+            UIColor.clear.cgColor,
+            UIColor.white.withAlphaComponent(0.18).cgColor,
+            UIColor.black.withAlphaComponent(0.28).cgColor
         ]
-        spineShadowLayer.locations = [0, 0.35, 1]
-        spineShadowLayer.startPoint = CGPoint(x: 0, y: 0.5)
-        spineShadowLayer.endPoint = CGPoint(x: 1, y: 0.5)
-        bookCoverImageView.layer.addSublayer(spineShadowLayer)
+        spineCreaseLayer.locations = [0, 0.72, 1]
+        spineCreaseLayer.startPoint = CGPoint(x: 0, y: 0.5)
+        spineCreaseLayer.endPoint = CGPoint(x: 1, y: 0.5)
+        bookCoverImageView.layer.addSublayer(spineCreaseLayer)
+    }
+
+    private func baseCoverSize(for size: CGSize) -> CGSize {
+        // Matches official Fanqie proportions: at p=1 (scale=0.68), cover fills ~44% width x ~68% height
+        let w = round(size.width * 0.64)
+        let h = round(size.height)
+        return CGSize(width: w, height: h)
     }
 
     private func layoutBookCardGeometry(for size: CGSize) {
-        let cardW = round(size.width * 0.64)
-        let cardH = round(min(size.height * 0.68, cardW * 1.62))
-        let bevel: CGFloat = 7
+        let coverSize = baseCoverSize(for: size)
+        bookCardView.bounds = CGRect(origin: .zero, size: coverSize)
+        layoutCoverSubviews(size: coverSize)
+        bookCardView.layer.position = CGPoint(x: 0, y: size.height * 0.5)
+    }
 
-        // Note: anchorPoint is (0, 0.5), so bounds sets size and position sets left-center hinge
-        bookCardView.bounds = CGRect(x: 0, y: 0, width: cardW + bevel, height: cardH)
-        bookCardView.layer.position = CGPoint(x: size.width * 0.22, y: size.height * 0.5)
-        bookCardView.layer.shadowPath = UIBezierPath(roundedRect: bookCardView.bounds, cornerRadius: 11).cgPath
-
-        pageEdgeView.frame = CGRect(x: 4, y: 1, width: cardW + bevel - 4, height: cardH - 2)
-        let coverRect = CGRect(x: 0, y: 0, width: cardW, height: cardH)
-        bookCoverImageView.frame = coverRect
-        fallbackCoverView.frame = coverRect
-        spineShadowLayer.frame = CGRect(x: 0, y: 0, width: 18, height: cardH)
+    private func layoutCoverSubviews(size: CGSize) {
+        let rect = CGRect(origin: .zero, size: size)
+        bookCoverImageView.frame = rect
+        fallbackCoverView.frame = rect
+        spineCreaseLayer.frame = CGRect(x: max(0, size.width - 14), y: 0, width: 14, height: size.height)
+        bookCardView.layer.shadowPath = UIBezierPath(roundedRect: rect, cornerRadius: bookCoverImageView.layer.cornerRadius).cgPath
 
         if let grad = fallbackCoverView.layer.sublayers?.first(where: { $0.name == "fallbackGrad" }) {
-            grad.frame = coverRect
+            grad.frame = rect
         }
         if let bar = fallbackCoverView.viewWithTag(101) {
-            bar.frame = CGRect(x: (cardW - 36) / 2, y: cardH * 0.28, width: 36, height: 4)
+            bar.frame = CGRect(x: (size.width - 32) / 2, y: size.height * 0.30, width: 32, height: 3.5)
         }
-        fallbackTitleLabel.frame = CGRect(x: 20, y: cardH * 0.34, width: cardW - 40, height: cardH * 0.32)
-        fallbackAuthorLabel.frame = CGRect(x: 20, y: cardH * 0.68, width: cardW - 40, height: 24)
+        fallbackTitleLabel.frame = CGRect(x: 16, y: size.height * 0.36, width: max(0, size.width - 32), height: size.height * 0.28)
+        fallbackAuthorLabel.frame = CGRect(x: 16, y: size.height * 0.66, width: max(0, size.width - 32), height: 22)
     }
 
     private func preloadCoverImage() {
-        let raw = launch.coverURL
-        guard let url = BookSourceClient.shared.resolveImageURL(raw) else { return }
-
-        // Instant hit from shared URLCache if already shown on bookshelf
+        guard let url = BookSourceClient.shared.resolveImageURL(launch.coverURL) else { return }
         let req = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 10)
         if let cached = URLCache.shared.cachedResponse(for: req),
            let img = UIImage(data: cached.data) {
             applyCoverImage(img)
             return
         }
-
         coverTask = Task { [weak self] in
             guard let (data, resp) = try? await URLSession.shared.data(for: req),
                   let img = UIImage(data: data) else { return }
@@ -275,7 +286,7 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
         fallbackCoverView.isHidden = true
     }
 
-    // MARK: - CoreAnimation 3D Progress Update (Zero SwiftUI Overhead)
+    // MARK: - 1:1 Frame-Locked CoreAnimation Update (Matches Official Video)
 
     private func applyTransition(progress rawP: CGFloat, disableImplicitActions: Bool) {
         let p = min(max(rawP, 0), 1)
@@ -288,50 +299,43 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
             CATransaction.setDisableActions(true)
         }
 
-        // Reveal real bookshelf smoothly behind the reader
-        scrimView.alpha = 0.52 * (1.0 - p)
+        // Smooth ease-out curve for spine travel so cover swings right out effortlessly
+        let eased = 1.0 - pow(1.0 - p, 1.45)
 
-        // Reader page content slides right & peeks beside the tilted cover, matching Fanqie screenshot
-        let readerX = w * 0.92 * p
-        readerContainer.layer.transform = CATransform3DMakeTranslation(readerX, 0, 0)
-        readerContainer.layer.shadowOpacity = Float(0.28 * (1.0 - p))
-        readerContainer.alpha = p < 0.72 ? 1.0 : max(0, 1.0 - (p - 0.72) / 0.28)
+        // Real bookshelf fades from dimmed -> bright
+        scrimView.alpha = 0.55 * (1.0 - p)
 
-        // 3D Hardcover Book Cover hinged on left spine (negative Y angle pulls right edge closer to camera!)
-        if p > 0.004 {
+        // Shared spine geometry: both reader page left edge & cover right spine stay locked here
+        let spineX = w * 0.45 * eased
+        let centerY = h * (0.50 - 0.025 * p)
+        let bookScale = 1.0 - 0.30 * p
+
+        // 1. Reader page shrinks smoothly from left spine & reveals bookshelf on all 4 sides
+        readerShadowWrapper.layer.position = CGPoint(x: spineX, y: centerY)
+        readerShadowWrapper.layer.transform = CATransform3DMakeScale(bookScale, bookScale, 1.0)
+        readerShadowWrapper.layer.shadowOpacity = Float(0.28 * min(1.0, p * 2.5))
+        readerClipView.layer.cornerRadius = 14.0 * min(1.0, p * 2.0)
+
+        // 2. Front cover hinged on RIGHT edge (anchorPoint 1.0, 0.5):
+        // Positive Y rotation pulls LEFT edge (-x) toward camera (+z -> TALLER), exactly like the video!
+        if p > 0.003 {
             bookCardView.isHidden = false
-            let fadeIn = min(1.0, p / 0.09)
-            let fadeOut = p > 0.80 ? max(0, (1.0 - p) / 0.20) : 1.0
-            bookCardView.alpha = fadeIn * fadeOut
+            bookCardView.alpha = min(1.0, p / 0.04)
 
-            // Spine slides from off-left -> ~22% screen width (mid-swipe showcase) -> settles slightly left on close
-            let midX = w * 0.22
-            let posX: CGFloat
-            if p <= 0.48 {
-                let t = p / 0.48
-                let eased = 1.0 - pow(1.0 - t, 2.2)
-                posX = -w * 0.14 + (midX + w * 0.14) * eased
-            } else {
-                let t = (p - 0.48) / 0.52
-                posX = midX - (w * 0.12) * t
-            }
-            bookCardView.layer.position = CGPoint(x: posX, y: h * 0.5)
+            let angleProgress = min(1.0, p / 0.85)
+            // Ease-out angle: +78 deg (almost standing off left edge) -> 0 deg (flat front-facing)
+            let easedAngle = 1.0 - pow(1.0 - angleProgress, 1.8)
+            let maxAngle: CGFloat = 1.36 // ~78°
+            let angle = maxAngle * (1.0 - easedAngle)
 
-            // Perspective 3D tilt: negative angle -> right edge pops toward camera (taller), left spine recedes (shorter)
             var t = CATransform3DIdentity
-            t.m34 = -1.0 / 700.0
-            let scale: CGFloat
-            if p <= 0.45 {
-                let u = p / 0.45
-                scale = 0.92 + 0.12 * u
-            } else {
-                let u = (p - 0.45) / 0.55
-                scale = 1.04 - 0.44 * u
-            }
-            let angle = -0.10 - 0.46 * min(1.0, p * 1.15)
-            t = CATransform3DScale(t, scale, scale, 1.0)
+            t.m34 = -1.0 / 900.0
+            t = CATransform3DScale(t, bookScale, bookScale, 1.0)
             t = CATransform3DRotate(t, angle, 0, 1, 0)
+
+            bookCardView.layer.position = CGPoint(x: spineX, y: centerY)
             bookCardView.layer.transform = t
+            spineCreaseLayer.opacity = Float(1.0 - easedAngle * 0.7)
         } else {
             bookCardView.isHidden = true
             bookCardView.alpha = 0
@@ -347,19 +351,16 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard !isDismissing, let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
-        // Do not intercept while a sheet (catalog / settings / comments) or zoom image is presented
         if presentedViewController != nil || hostingController.presentedViewController != nil {
             return false
         }
         let loc = pan.location(in: view)
         guard loc.x <= 36 else { return false }
         let vel = pan.velocity(in: view)
-        // Must clearly intend a rightward horizontal swipe -> zero delay for vertical scrolling
-        return vel.x > 0 && vel.x > abs(vel.y) * 1.1
+        return vel.x > 0 && vel.x > abs(vel.y) * 1.08
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        // Once edge pan starts, freeze ScrollView immediately so gesture never fights scrolling
         return false
     }
 
@@ -368,7 +369,8 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
         let w = max(view.bounds.width, 1)
         let tx = max(0, pan.translation(in: view).x)
         let vx = pan.velocity(in: view).x
-        let progress = min(max(tx / (w * 0.78), 0), 1)
+        // Complete flat cover close around ~56% screen drag, matching the official video comfortably
+        let progress = min(max(tx / (w * 0.56), 0), 1)
 
         switch pan.state {
         case .began:
@@ -381,7 +383,7 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
 
         case .ended, .cancelled, .failed:
             isPanActive = false
-            let shouldClose = pan.state == .ended && (progress > 0.28 || (vx > 420 && tx > 24))
+            let shouldClose = pan.state == .ended && (progress > 0.34 || (vx > 400 && tx > 22))
             if shouldClose {
                 finishClosing(from: progress)
             } else {
@@ -399,31 +401,86 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
         layoutBookCardGeometry(for: view.bounds.size)
         applyTransition(progress: 0.01, disableImplicitActions: true)
 
-        UIView.animateKeyframes(withDuration: 0.38, delay: 0, options: [.calculationModeCubic]) {
-            UIView.addKeyframe(withRelativeStartTime: 0.0, relativeDuration: 0.45) {
-                self.applyTransition(progress: 0.44, disableImplicitActions: false)
-            }
-            UIView.addKeyframe(withRelativeStartTime: 0.45, relativeDuration: 0.55) {
-                self.applyTransition(progress: 1.0, disableImplicitActions: false)
-            }
+        UIView.animate(
+            withDuration: 0.24,
+            delay: 0,
+            options: [.curveEaseOut]
+        ) {
+            self.applyTransition(progress: 1.0, disableImplicitActions: false)
         } completion: { _ in
-            self.bookCardView.isHidden = true
-            self.onDismiss()
+            self.flyCoverToBookshelfSlot()
         }
     }
 
     private func finishClosing(from startProgress: CGFloat) {
         isDismissing = true
-        let remaining = max(0.20, Double(1.0 - startProgress) * 0.34)
+        if startProgress >= 0.92 {
+            flyCoverToBookshelfSlot()
+            return
+        }
+        let dur = max(0.12, Double(1.0 - startProgress) * 0.22)
         UIView.animate(
-            withDuration: remaining,
+            withDuration: dur,
             delay: 0,
-            options: [.curveEaseIn]
+            options: [.curveEaseOut]
         ) {
             self.applyTransition(progress: 1.0, disableImplicitActions: false)
         } completion: { _ in
-            self.bookCardView.isHidden = true
-            self.onDismiss()
+            self.flyCoverToBookshelfSlot()
+        }
+    }
+
+    /// Final phase (matches video 07.200 -> 07.600): flat cover flies smoothly onto the exact shelf thumbnail!
+    private func flyCoverToBookshelfSlot() {
+        let targetGlobal = store.isShelfTabVisible ? store.shelfCoverFrames[launch.bookId] : nil
+        let hasValidTarget = targetGlobal.map { rect in
+            rect.width > 20 && rect.height > 20 && view.bounds.intersects(rect)
+        } ?? false
+
+        if let rect = targetGlobal, hasValidTarget {
+            // Convert target to container coordinates
+            let localRect = view.convert(rect, from: nil)
+            UIView.animate(
+                withDuration: 0.26,
+                delay: 0,
+                usingSpringWithDamping: 0.92,
+                initialSpringVelocity: 0.2,
+                options: [.curveEaseInOut]
+            ) {
+                self.scrimView.alpha = 0
+                self.readerShadowWrapper.alpha = 0
+                self.readerShadowWrapper.layer.transform = CATransform3DMakeScale(0.35, 0.35, 1.0)
+
+                // Land flat onto exact shelf cover slot (anchorPoint is right-center 1.0, 0.5)
+                self.bookCardView.layer.transform = CATransform3DIdentity
+                self.bookCardView.bounds = CGRect(origin: .zero, size: localRect.size)
+                self.bookCardView.layer.position = CGPoint(x: localRect.maxX, y: localRect.midY)
+                self.bookCardView.layer.shadowOpacity = 0.08
+                self.bookCoverImageView.layer.cornerRadius = 8
+                self.fallbackCoverView.layer.cornerRadius = 8
+                self.spineCreaseLayer.opacity = 0
+                self.layoutCoverSubviews(size: localRect.size)
+            } completion: { _ in
+                self.bookCardView.isHidden = true
+                self.onDismiss()
+            }
+        } else {
+            // Book was opened from Discover or scrolled off-screen: gentle shrink & fade out
+            UIView.animate(
+                withDuration: 0.22,
+                delay: 0,
+                options: [.curveEaseIn]
+            ) {
+                self.scrimView.alpha = 0
+                self.readerShadowWrapper.alpha = 0
+                self.bookCardView.alpha = 0
+                var t = CATransform3DIdentity
+                t = CATransform3DScale(t, 0.38, 0.38, 1.0)
+                self.bookCardView.layer.transform = t
+            } completion: { _ in
+                self.bookCardView.isHidden = true
+                self.onDismiss()
+            }
         }
     }
 
@@ -439,9 +496,10 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
         } completion: { _ in
             if !self.isPanActive && !self.isDismissing {
                 self.bookCardView.isHidden = true
-                self.readerContainer.layer.transform = CATransform3DIdentity
-                self.readerContainer.layer.shadowOpacity = 0
-                self.readerContainer.alpha = 1
+                self.readerShadowWrapper.layer.transform = CATransform3DIdentity
+                self.readerShadowWrapper.layer.position = CGPoint(x: 0, y: self.view.bounds.height * 0.5)
+                self.readerShadowWrapper.layer.shadowOpacity = 0
+                self.readerClipView.layer.cornerRadius = 0
             }
         }
     }

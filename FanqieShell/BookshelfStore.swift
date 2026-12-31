@@ -62,6 +62,9 @@ final class BookshelfStore: ObservableObject {
     private let sourcesStorageKey = "fanqieshell.sources.v1"
     private let activeSourceIdKey = "fanqieshell.sources.activeId"
     private var toastTask: Task<Void, Never>?
+    /// Non-published global screen rects of visible bookshelf covers for zero-overhead 3D close landing.
+    var shelfCoverFrames: [String: CGRect] = [:]
+    var isShelfTabVisible: Bool = true
 
     init() {
         let ud = UserDefaults.standard

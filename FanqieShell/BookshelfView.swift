@@ -47,6 +47,8 @@ struct BookshelfView: View {
             }
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("书架")
+            .onAppear { store.isShelfTabVisible = true }
+            .onDisappear { store.isShelfTabVisible = false }
             .searchable(text: $query, prompt: "搜索书名 / 作者 / 分类")
             .toolbar {
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
@@ -218,6 +220,17 @@ struct BookshelfView: View {
                         }
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .background(
+                        GeometryReader { g in
+                            Color.clear
+                                .onAppear {
+                                    store.shelfCoverFrames[book.bookId] = g.frame(in: .global)
+                                }
+                                .onChange(of: g.frame(in: .global)) { rect in
+                                    store.shelfCoverFrames[book.bookId] = rect
+                                }
+                        }
+                    )
                     .shadow(color: .black.opacity(store.isDarkMode ? 0.35 : 0.10), radius: 4, y: 2)
 
                 Text(book.bookName)
@@ -246,6 +259,17 @@ struct BookshelfView: View {
                 CoverImageView(rawURL: book.coverURL)
                     .frame(width: 48, height: 64)
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .background(
+                        GeometryReader { g in
+                            Color.clear
+                                .onAppear {
+                                    store.shelfCoverFrames[book.bookId] = g.frame(in: .global)
+                                }
+                                .onChange(of: g.frame(in: .global)) { rect in
+                                    store.shelfCoverFrames[book.bookId] = rect
+                                }
+                        }
+                    )
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 4) {
