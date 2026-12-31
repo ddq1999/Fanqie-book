@@ -101,6 +101,62 @@ struct WebViewContainer: UIViewRepresentable {
         syncTheme();
       };
 
+      // Scheme A: Detect middle-area tap on reader pages to toggle Bookshelf + Bookmark pills
+      function isReaderPath() {
+        return /^\/book\/[^/]+\/read\/[^/]+/.test(window.location.pathname);
+      }
+
+      var touchStartY = 0;
+      var touchStartX = 0;
+      var touchMoved = false;
+      document.addEventListener("touchstart", function(e) {
+        if (e.touches && e.touches.length === 1) {
+          touchStartX = e.touches[0].clientX;
+          touchStartY = e.touches[0].clientY;
+          touchMoved = false;
+        }
+      }, { passive: true, capture: true });
+
+      document.addEventListener("touchmove", function(e) {
+        if (e.touches && e.touches.length === 1) {
+          if (Math.abs(e.touches[0].clientX - touchStartX) > 10 || Math.abs(e.touches[0].clientY - touchStartY) > 10) {
+            touchMoved = true;
+          }
+        }
+      }, { passive: true, capture: true });
+
+      document.addEventListener("click", function(e) {
+        setTimeout(syncTheme, 120);
+        setTimeout(function() { syncRoute(false); syncHistory(false); }, 400);
+
+        if (!isReaderPath() || touchMoved) return;
+        try {
+          var target = e.target;
+          if (target && target.closest && target.closest('a, button, input, textarea, select, [role="button"], dialog, aside, nav')) {
+            return;
+          }
+          var sel = window.getSelection ? String(window.getSelection()) : "";
+          if (sel && sel.length > 0) return;
+
+          var h = window.innerHeight || 800;
+          var y = e.clientY || 0;
+          if (y >= h * 0.20 && y <= h * 0.80) {
+            post("readerTap", "toggle");
+          }
+        } catch (err) {}
+      }, true);
+
+      // Hide reader overlay smoothly as soon as user starts scrolling
+      var lastScrollY = window.scrollY || 0;
+      window.addEventListener("scroll", function() {
+        if (!isReaderPath()) return;
+        var curY = window.scrollY || 0;
+        if (Math.abs(curY - lastScrollY) > 22) {
+          lastScrollY = curY;
+          post("readerTap", "hide");
+        }
+      }, { passive: true });
+
       // Hook localStorage.setItem to catch history & theme updates instantaneously
       try {
         var origSetItem = Storage.prototype.setItem;
@@ -117,7 +173,6 @@ struct WebViewContainer: UIViewRepresentable {
         };
       } catch (e) {}
 
-      // Hook SPA navigation
       ["pushState", "replaceState"].forEach(function(fn) {
         var orig = history[fn];
         if (!orig) return;
@@ -173,10 +228,6 @@ struct WebViewContainer: UIViewRepresentable {
         syncRoute(true);
         syncHistory(true);
       });
-      document.addEventListener("click", function() {
-        setTimeout(syncTheme, 120);
-        setTimeout(function() { syncRoute(false); syncHistory(false); }, 400);
-      }, true);
       setInterval(function() {
         syncTheme();
         syncHistory(false);
@@ -198,6 +249,7 @@ struct WebViewContainer: UIViewRepresentable {
         controller.add(handler, name: "themeChanged")
         controller.add(handler, name: "historySync")
         controller.add(handler, name: "routeChanged")
+        controller.add(handler, name: "readerTap")
 
         let script = WKUserScript(source: Self.injectedScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
         controller.addUserScript(script)
@@ -241,6 +293,7 @@ struct WebViewContainer: UIViewRepresentable {
         ucc.removeScriptMessageHandler(forName: "themeChanged")
         ucc.removeScriptMessageHandler(forName: "historySync")
         ucc.removeScriptMessageHandler(forName: "routeChanged")
+        ucc.removeScriptMessageHandler(forName: "readerTap")
     }
 
     final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
@@ -301,6 +354,15 @@ struct WebViewContainer: UIViewRepresentable {
                 guard let path = message.body as? String else { return }
                 Task { @MainActor in
                     store.updateRoute(path)
+                }
+            case "readerTap":
+                let action = (message.body as? String) ?? "toggle"
+                Task { @MainActor in
+                    if action == "hide" {
+                        store.hideReaderOverlay()
+                    } else {
+                        store.toggleReaderOverlay()
+                    }
                 }
             default:
                 break

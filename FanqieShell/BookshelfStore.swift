@@ -43,6 +43,16 @@ struct BookItem: Identifiable, Codable, Equatable {
         return nil
     }
 
+    var compactProgressText: String? {
+        if let idx = chapterIndex, let total = totalChapters, total > 0 {
+            return "\(idx + 1)/\(total)章"
+        }
+        if let idx = chapterIndex {
+            return "第\(idx + 1)章"
+        }
+        return nil
+    }
+
     var progressRatio: Double? {
         guard let idx = chapterIndex, let total = totalChapters, total > 0 else { return nil }
         return min(max(Double(idx + 1) / Double(total), 0), 1)
@@ -67,6 +77,10 @@ struct ParsedRoute: Equatable {
     var path: String
     var bookId: String?
     var itemId: String?
+
+    var isReading: Bool {
+        bookId != nil && !(itemId ?? "").isEmpty
+    }
 
     static func parse(_ rawPath: String) -> ParsedRoute {
         let clean = rawPath.split(separator: "?", maxSplits: 1).first.map(String.init) ?? rawPath
@@ -115,6 +129,9 @@ final class BookshelfStore: ObservableObject {
     @Published var isBusyFetchingBook = false
     @Published var toastMessage: String?
 
+    // Scheme A: Reader overlay auto-hide state
+    @Published var readerOverlayVisible: Bool = false
+
     // Theme synced directly from fanqiecli.com
     @Published var pageBackgroundColor: Color = Color(red: 250 / 255, green: 248 / 255, blue: 245 / 255)
     @Published var isDarkPage: Bool = false
@@ -126,6 +143,7 @@ final class BookshelfStore: ObservableObject {
 
     private let storageKey = "fanqieshell.bookshelf.v1"
     private var toastTask: Task<Void, Never>?
+    private var overlayHideTask: Task<Void, Never>?
     private var activeChapterFetchKey: String?
 
     init() {
@@ -154,6 +172,36 @@ final class BookshelfStore: ObservableObject {
         refreshSnapshotToken &+= 1
     }
 
+    func toggleReaderOverlay() {
+        if readerOverlayVisible {
+            hideReaderOverlay()
+        } else {
+            showReaderOverlay()
+        }
+    }
+
+    func showReaderOverlay() {
+        overlayHideTask?.cancel()
+        withAnimation(.easeOut(duration: 0.22)) {
+            readerOverlayVisible = true
+        }
+        overlayHideTask = Task {
+            try? await Task.sleep(nanoseconds: 4_500_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeIn(duration: 0.22)) {
+                self.readerOverlayVisible = false
+            }
+        }
+    }
+
+    func hideReaderOverlay() {
+        overlayHideTask?.cancel()
+        guard readerOverlayVisible else { return }
+        withAnimation(.easeIn(duration: 0.2)) {
+            readerOverlayVisible = false
+        }
+    }
+
     func applyTheme(red: Double, green: Double, blue: Double, isDark: Bool) {
         let clampedR = min(max(red, 0), 1)
         let clampedG = min(max(green, 0), 1)
@@ -168,9 +216,16 @@ final class BookshelfStore: ObservableObject {
     func updateRoute(_ rawPath: String) {
         let parsed = ParsedRoute.parse(rawPath)
         guard parsed != currentRoute else { return }
+        let wasReading = currentRoute.isReading
         currentRoute = parsed
 
-        // Whenever the user navigates to a specific chapter, immediately sync exact chapter metadata
+        if parsed.isReading && !wasReading {
+            hideReaderOverlay()
+        } else if !parsed.isReading {
+            overlayHideTask?.cancel()
+            readerOverlayVisible = false
+        }
+
         if let bookId = parsed.bookId, let itemId = parsed.itemId, !itemId.isEmpty {
             let key = "\(bookId)|\(itemId)"
             if activeChapterFetchKey != key {
@@ -213,7 +268,6 @@ final class BookshelfStore: ObservableObject {
                     existing.coverURL = cover; changed = true
                 }
 
-                // Never let a stale web history item overwrite a newer live chapter currently open
                 let matchesLive = (liveItemId == nil || liveItemId == incomingItemId)
                 let newerOrEmpty = incomingUpdated >= existing.updatedAt - 1.0
                     || existing.itemId.isEmpty
@@ -296,6 +350,20 @@ final class BookshelfStore: ObservableObject {
         save()
     }
 
+    func quickBookmarkCurrentBook() {
+        guard let bookId = currentRoute.bookId else { return }
+        let liveItemId = currentRoute.itemId
+        if let existing = items.first(where: { $0.bookId == bookId }), existing.inShelf {
+            if let liveItemId, !liveItemId.isEmpty, existing.itemId != liveItemId {
+                Task { await fetchAndMergeBookAndChapter(bookId: bookId, itemId: liveItemId, addToShelf: true, silent: false) }
+            } else {
+                removeFromShelf(bookId: bookId)
+            }
+        } else {
+            toggleCurrentBookInShelf()
+        }
+    }
+
     func toggleCurrentBookInShelf() {
         guard let bookId = currentRoute.bookId else { return }
         let liveItemId = currentRoute.itemId
@@ -304,7 +372,6 @@ final class BookshelfStore: ObservableObject {
             if currentlyInShelf {
                 removeFromShelf(bookId: bookId)
             } else {
-                // Save to shelf WITH the exact live chapter currently open
                 items[idx].inShelf = true
                 save()
                 if let liveItemId, !liveItemId.isEmpty {
@@ -381,7 +448,6 @@ final class BookshelfStore: ObservableObject {
             if bookName == nil, let v = json["book_name"] as? String, !v.isEmpty { bookName = v }
         }
 
-        // Only apply chapter info if we either explicitly requested a save or are still on this chapter
         let now = Date().timeIntervalSince1970
         let finalTitle: String
         if let idx = items.firstIndex(where: { $0.bookId == bookId }) {
@@ -431,7 +497,7 @@ final class BookshelfStore: ObservableObject {
         if !silent {
             if addToShelf == true {
                 if let chIdx = chapterIndex {
-                    showToast("已加入书架：\(finalTitle)（第\(chIdx + 1)章）")
+                    showToast("已保存：\(finalTitle)（第\(chIdx + 1)章）")
                 } else {
                     showToast("已加入书架：\(finalTitle)")
                 }
@@ -504,7 +570,6 @@ final class BookshelfStore: ObservableObject {
         }
         trimAndSave()
 
-        // Also restore web localStorage history/settings/theme so the site matches!
         pendingWebRestore = buildMergedWebRestore(from: backup)
         showToast("已导入 \(mergedCount) 本书籍及阅读进度")
     }

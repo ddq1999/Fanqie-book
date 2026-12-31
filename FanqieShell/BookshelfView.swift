@@ -28,6 +28,13 @@ struct BookshelfView: View {
     @State private var query: String = ""
     @State private var shareItem: ShareSheetItem?
     @State private var showImporter = false
+    @AppStorage("fanqieshell.shelf.gridMode") private var isGridMode: Bool = true
+
+    private let gridColumns = [
+        GridItem(.flexible(), spacing: 14),
+        GridItem(.flexible(), spacing: 14),
+        GridItem(.flexible(), spacing: 14)
+    ]
 
     private var filteredShelf: [BookItem] { filter(store.shelfBooks) }
     private var filteredRecent: [BookItem] { filter(store.recentBooks) }
@@ -44,38 +51,14 @@ struct BookshelfView: View {
 
     var body: some View {
         NavigationView {
-            List {
-                if let bookId = store.currentRoute.bookId {
-                    Section {
-                        currentBookBanner(bookId: bookId)
-                    }
-                }
-
-                Section {
-                    Picker("分类", selection: $selectedTab) {
-                        Text("书架 (\(store.shelfBooks.count))").tag(Tab.shelf)
-                        Text("最近阅读 (\(store.recentBooks.count))").tag(Tab.recent)
-                    }
-                    .pickerStyle(.segmented)
-                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-                    .listRowBackground(Color.clear)
-                }
-
-                let activeList = selectedTab == .shelf ? filteredShelf : filteredRecent
-                if activeList.isEmpty {
-                    Section {
-                        emptyStateView
-                            .listRowBackground(Color.clear)
-                    }
+            Group {
+                if isGridMode {
+                    gridScrollContent
                 } else {
-                    Section {
-                        ForEach(activeList) { book in
-                            bookRow(book)
-                        }
-                    }
+                    listContent
                 }
             }
-            .listStyle(.insetGrouped)
+            .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("我的书架")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, prompt: "搜索书名 / 作者 / 分类")
@@ -91,6 +74,15 @@ struct BookshelfView: View {
                     }
                 }
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            isGridMode.toggle()
+                        }
+                    } label: {
+                        Image(systemName: isGridMode ? "list.bullet" : "square.grid.2x2")
+                    }
+                    .accessibilityLabel(isGridMode ? "切换列表视图" : "切换网格视图")
+
                     Menu {
                         Button {
                             if let fileURL = store.makeBackupFileURL() {
@@ -107,6 +99,7 @@ struct BookshelfView: View {
                     } label: {
                         Image(systemName: "ellipsis.circle")
                     }
+
                     Button("完成") { dismiss() }
                         .fontWeight(.semibold)
                 }
@@ -123,8 +116,172 @@ struct BookshelfView: View {
         .preferredColorScheme(store.isDarkPage ? .dark : .light)
     }
 
+    private var gridScrollContent: some View {
+        let activeList = selectedTab == .shelf ? filteredShelf : filteredRecent
+        return ScrollView {
+            VStack(spacing: 16) {
+                if store.currentRoute.bookId != nil {
+                    currentBookBanner
+                        .padding(14)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground))
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+
+                Picker("分类", selection: $selectedTab) {
+                    Text("书架 (\(store.shelfBooks.count))").tag(Tab.shelf)
+                    Text("最近阅读 (\(store.recentBooks.count))").tag(Tab.recent)
+                }
+                .pickerStyle(.segmented)
+
+                if activeList.isEmpty {
+                    emptyStateView
+                        .background(Color(uiColor: .secondarySystemGroupedBackground))
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                } else {
+                    LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 18) {
+                        ForEach(activeList) { book in
+                            gridCard(book)
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+        }
+    }
+
+    private var listContent: some View {
+        let activeList = selectedTab == .shelf ? filteredShelf : filteredRecent
+        return List {
+            if store.currentRoute.bookId != nil {
+                Section {
+                    currentBookBanner
+                }
+            }
+
+            Section {
+                Picker("分类", selection: $selectedTab) {
+                    Text("书架 (\(store.shelfBooks.count))").tag(Tab.shelf)
+                    Text("最近阅读 (\(store.recentBooks.count))").tag(Tab.recent)
+                }
+                .pickerStyle(.segmented)
+                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                .listRowBackground(Color.clear)
+            }
+
+            if activeList.isEmpty {
+                Section {
+                    emptyStateView
+                        .listRowBackground(Color.clear)
+                }
+            } else {
+                Section {
+                    ForEach(activeList) { book in
+                        bookRow(book)
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+    }
+
     @ViewBuilder
-    private func currentBookBanner(bookId: String) -> some View {
+    private func gridCard(_ book: BookItem) -> some View {
+        Button {
+            store.open(url: book.readURL)
+            dismiss()
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                ZStack {
+                    Color.secondary.opacity(0.14)
+                    if let url = book.resolvedCoverURL {
+                        AsyncImage(url: url) { phase in
+                            switch phase {
+                            case .success(let image):
+                                image.resizable().scaledToFill()
+                            default:
+                                Image(systemName: "book.closed")
+                                    .font(.title3)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                    } else {
+                        Image(systemName: "book.closed")
+                            .font(.title3)
+                            .foregroundColor(.secondary)
+                    }
+                }
+                .aspectRatio(3 / 4, contentMode: .fit)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(alignment: .topLeading) {
+                    if book.pinned {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(5)
+                            .background(Color.orange)
+                            .clipShape(Circle())
+                            .padding(5)
+                    }
+                }
+                .overlay(alignment: .topTrailing) {
+                    if selectedTab == .recent {
+                        Button {
+                            store.toggleShelf(bookId: book.bookId)
+                        } label: {
+                            Image(systemName: book.inShelf ? "bookmark.fill" : "plus")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(.white)
+                                .frame(width: 24, height: 24)
+                                .background((book.inShelf ? Color.orange : Color.black.opacity(0.62)))
+                                .clipShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(5)
+                    }
+                }
+                .overlay(alignment: .bottom) {
+                    if let ratio = book.progressRatio {
+                        GeometryReader { g in
+                            ZStack(alignment: .leading) {
+                                Rectangle().fill(Color.black.opacity(0.32))
+                                Rectangle().fill(Color.orange)
+                                    .frame(width: g.size.width * ratio)
+                            }
+                        }
+                        .frame(height: 3)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .shadow(color: .black.opacity(store.isDarkPage ? 0.35 : 0.10), radius: 4, y: 2)
+
+                Text(book.bookName)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.primary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                if let compact = book.compactProgressText {
+                    Text(compact)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                } else if !book.author.isEmpty {
+                    Text(book.author)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .contextMenu { bookContextMenu(book) }
+    }
+
+    @ViewBuilder
+    private var currentBookBanner: some View {
         let existing = store.currentBook
         let inShelf = existing?.inShelf == true
         let liveItemId = store.currentRoute.itemId
@@ -198,7 +355,7 @@ struct BookshelfView: View {
                 .disabled(store.isBusyFetchingBook)
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
     }
 
     @ViewBuilder
@@ -294,37 +451,47 @@ struct BookshelfView: View {
             }
             .tint(.orange)
         }
-        .contextMenu {
-            Button {
-                store.open(url: book.readURL)
-                dismiss()
+        .contextMenu { bookContextMenu(book) }
+    }
+
+    @ViewBuilder
+    private func bookContextMenu(_ book: BookItem) -> some View {
+        Button {
+            store.open(url: book.readURL)
+            dismiss()
+        } label: {
+            Label("继续阅读", systemImage: "book")
+        }
+        Button {
+            store.open(url: book.detailURL)
+            dismiss()
+        } label: {
+            Label("查看详情", systemImage: "info.circle")
+        }
+        Button {
+            store.togglePin(bookId: book.bookId)
+        } label: {
+            Label(book.pinned ? "取消置顶" : "置顶到顶部", systemImage: book.pinned ? "pin.slash" : "pin")
+        }
+        Divider()
+        if book.inShelf {
+            Button(role: .destructive) {
+                store.removeFromShelf(bookId: book.bookId)
             } label: {
-                Label("继续阅读", systemImage: "book")
+                Label("移出书架", systemImage: "bookmark.slash")
             }
+        } else {
             Button {
-                store.open(url: book.detailURL)
-                dismiss()
+                store.toggleShelf(bookId: book.bookId)
             } label: {
-                Label("查看详情", systemImage: "info.circle")
+                Label("加入书架", systemImage: "bookmark")
             }
-            Button {
-                store.togglePin(bookId: book.bookId)
+        }
+        if selectedTab == .recent {
+            Button(role: .destructive) {
+                store.deleteRecord(bookId: book.bookId)
             } label: {
-                Label(book.pinned ? "取消置顶" : "置顶到顶部", systemImage: book.pinned ? "pin.slash" : "pin")
-            }
-            Divider()
-            if book.inShelf {
-                Button(role: .destructive) {
-                    store.removeFromShelf(bookId: book.bookId)
-                } label: {
-                    Label("移出书架", systemImage: "bookmark.slash")
-                }
-            } else {
-                Button {
-                    store.toggleShelf(bookId: book.bookId)
-                } label: {
-                    Label("加入书架", systemImage: "bookmark")
-                }
+                Label("删除记录", systemImage: "trash")
             }
         }
     }
@@ -365,7 +532,7 @@ struct BookshelfView: View {
             Text(selectedTab == .shelf ? "书架还是空的" : "还没有阅读记录")
                 .font(.subheadline.weight(.medium))
             Text(selectedTab == .shelf
-                 ? "打开任意书籍后点顶部「加入书架」，或在右上角「•••」导入旧版备份。"
+                 ? "阅读时轻点屏幕中间呼出「书签 / 书架」，或在右上角「•••」导入旧版备份。"
                  : "在网页里打开任意章节后，阅读进度会自动记录在这里（突破网页 12 本限制）。")
                 .font(.caption)
                 .foregroundColor(.secondary)

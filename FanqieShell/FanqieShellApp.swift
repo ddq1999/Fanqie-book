@@ -15,66 +15,51 @@ struct ContentView: View {
     @State private var showBookshelf = false
     @State private var didSeedInitialTheme = false
 
-    // Floating bookshelf button position (persisted)
-    @AppStorage("fanqieshell.fab.x") private var fabX: Double = -1
-    @AppStorage("fanqieshell.fab.y") private var fabY: Double = -1
-    @GestureState private var dragOffset: CGSize = .zero
-
     private let homeURL = URL(string: "https://fanqiecli.com")!
 
     var body: some View {
-        GeometryReader { geo in
-            let safeW = geo.size.width
-            let safeH = geo.size.height
-            let defaultX = safeW - 36
-            let defaultY = safeH - 118
-            let baseX = fabX < 0 ? defaultX : min(max(fabX, 30), safeW - 30)
-            let baseY = fabY < 0 ? defaultY : min(max(fabY, 56), safeH - 72)
+        ZStack {
+            store.pageBackgroundColor
+                .ignoresSafeArea()
 
-            ZStack {
-                store.pageBackgroundColor
-                    .ignoresSafeArea()
+            WebViewContainer(initialURL: homeURL, store: store)
+                .ignoresSafeArea(.container, edges: .bottom)
 
-                WebViewContainer(initialURL: homeURL, store: store)
-                    .ignoresSafeArea(.container, edges: .bottom)
-
-                floatingBookshelfButton
-                    .position(
-                        x: min(max(baseX + dragOffset.width, 30), safeW - 30),
-                        y: min(max(baseY + dragOffset.height, 56), safeH - 72)
-                    )
-                    .gesture(
-                        DragGesture(minimumDistance: 6)
-                            .updating($dragOffset) { value, state, _ in
-                                state = value.translation
-                            }
-                            .onEnded { value in
-                                let rawX = baseX + value.translation.width
-                                let rawY = baseY + value.translation.height
-                                let snappedX = rawX < safeW / 2 ? 32 : safeW - 32
-                                let clampedY = min(max(rawY, 64), safeH - 80)
-                                withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
-                                    fabX = snappedX
-                                    fabY = clampedY
-                                }
-                            }
-                    )
-
-                if let toast = store.toastMessage {
-                    VStack {
-                        Spacer()
-                        Text(toast)
-                            .font(.footnote.weight(.medium))
-                            .foregroundColor(store.isDarkPage ? .black : .white)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 9)
-                            .background((store.isDarkPage ? Color.white : Color.black).opacity(0.86))
-                            .clipShape(Capsule())
-                            .padding(.bottom, 88)
+            // Right-edge bookshelf controls:
+            // - Non-reader pages: compact edge-docked pill always accessible on the right
+            // - Reader pages: completely hidden by default; tap middle area to reveal [Bookmark + Bookshelf]
+            VStack {
+                Spacer()
+                HStack {
+                    Spacer()
+                    if store.currentRoute.isReading {
+                        if store.readerOverlayVisible {
+                            readerActionBar
+                                .transition(.move(edge: .trailing).combined(with: .opacity))
+                        }
+                    } else {
+                        compactBookshelfPill
+                            .transition(.opacity)
                     }
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
-                    .allowsHitTesting(false)
                 }
+                .padding(.trailing, 12)
+                .padding(.bottom, store.currentRoute.isReading ? 86 : 80)
+            }
+
+            if let toast = store.toastMessage {
+                VStack {
+                    Spacer()
+                    Text(toast)
+                        .font(.footnote.weight(.medium))
+                        .foregroundColor(store.isDarkPage ? .black : .white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 9)
+                        .background((store.isDarkPage ? Color.white : Color.black).opacity(0.86))
+                        .clipShape(Capsule())
+                        .padding(.bottom, 136)
+                }
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+                .allowsHitTesting(false)
             }
         }
         .preferredColorScheme(store.isDarkPage ? .dark : .light)
@@ -93,36 +78,98 @@ struct ContentView: View {
         }
     }
 
-    private var floatingBookshelfButton: some View {
+    private var pillBackground: Color {
+        store.isDarkPage ? Color(white: 0.16).opacity(0.90) : Color.white.opacity(0.90)
+    }
+
+    private var pillForeground: Color {
+        store.isDarkPage ? .white : Color(red: 0.16, green: 0.14, blue: 0.12)
+    }
+
+    private var pillBorder: Color {
+        store.isDarkPage ? Color.white.opacity(0.14) : Color.black.opacity(0.08)
+    }
+
+    private var compactBookshelfPill: some View {
         let isBookInShelf = store.currentBook?.inShelf == true
         return Button {
             store.requestWebSnapshot()
             showBookshelf = true
         } label: {
-            ZStack(alignment: .topTrailing) {
-                Image(systemName: "books.vertical.fill")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundColor(store.isDarkPage ? .white : Color(red: 0.16, green: 0.14, blue: 0.12))
-                    .frame(width: 44, height: 44)
-                    .background(
-                        Circle()
-                            .fill(store.isDarkPage ? Color(white: 0.16).opacity(0.88) : Color.white.opacity(0.88))
-                            .shadow(color: .black.opacity(store.isDarkPage ? 0.35 : 0.12), radius: 8, y: 2)
-                    )
-                    .overlay(
-                        Circle()
-                            .stroke(store.isDarkPage ? Color.white.opacity(0.14) : Color.black.opacity(0.08), lineWidth: 0.8)
-                    )
-
-                if isBookInShelf {
-                    Circle()
-                        .fill(Color.orange)
-                        .frame(width: 9, height: 9)
-                        .offset(x: -1, y: 1)
-                }
+            HStack(spacing: 5) {
+                Image(systemName: isBookInShelf ? "bookmark.fill" : "books.vertical.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(isBookInShelf ? .orange : pillForeground)
+                Text("书架")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(pillForeground)
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(pillBackground)
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(pillBorder, lineWidth: 0.8))
+            .shadow(color: .black.opacity(store.isDarkPage ? 0.35 : 0.10), radius: 6, y: 2)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("打开书架")
+    }
+
+    private var readerActionBar: some View {
+        let existing = store.currentBook
+        let inShelf = existing?.inShelf == true
+        let liveItemId = store.currentRoute.itemId
+        let needsSync = inShelf && liveItemId != nil && !liveItemId!.isEmpty && existing?.itemId != liveItemId
+
+        return VStack(spacing: 10) {
+            Button {
+                store.showReaderOverlay()
+                store.requestWebSnapshot()
+                store.quickBookmarkCurrentBook()
+            } label: {
+                VStack(spacing: 3) {
+                    if store.isBusyFetchingBook {
+                        ProgressView()
+                            .scaleEffect(0.75)
+                            .frame(width: 20, height: 20)
+                    } else {
+                        Image(systemName: needsSync ? "arrow.triangle.2.circlepath" : (inShelf ? "bookmark.fill" : "bookmark"))
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor((inShelf || needsSync) ? .orange : pillForeground)
+                    }
+                    Text(needsSync ? "更新" : (inShelf ? "已存" : "收藏"))
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundColor((inShelf || needsSync) ? .orange : pillForeground)
+                }
+                .frame(width: 44, height: 48)
+            }
+            .buttonStyle(.plain)
+            .disabled(store.isBusyFetchingBook)
+
+            Divider()
+                .frame(width: 26)
+
+            Button {
+                store.hideReaderOverlay()
+                store.requestWebSnapshot()
+                showBookshelf = true
+            } label: {
+                VStack(spacing: 3) {
+                    Image(systemName: "books.vertical.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(pillForeground)
+                    Text("书架")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundColor(pillForeground)
+                }
+                .frame(width: 44, height: 48)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.vertical, 6)
+        .background(pillBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(pillBorder, lineWidth: 0.8))
+        .shadow(color: .black.opacity(store.isDarkPage ? 0.42 : 0.14), radius: 10, y: 3)
     }
 }
