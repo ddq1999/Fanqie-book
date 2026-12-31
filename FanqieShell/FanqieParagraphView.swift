@@ -1,10 +1,11 @@
 import SwiftUI
 import UIKit
 
-/// Native Fanqie-style paragraph renderer:
+/// Native Fanqie-style paragraph renderer matching reference screenshot:
 /// - True justified Chinese alignment + exact 2-char first-line indent
-/// - Inline trailing comment count pill (`NSTextAttachment`) that flows naturally with text and NEVER overlaps characters
-/// - Direct hit-test tap on the pill opens ParagraphCommentsSheet; tapping anywhere else toggles reader chrome
+/// - Inline trailing OUTLINED comment pill (`message` outline icon + number inside thin rounded capsule)
+/// - Flows naturally right after sentence-ending punctuation; zero character overlap ever
+/// - Tap pill to open ParagraphCommentsSheet; tap body to toggle reader chrome
 struct FanqieParagraphView: UIViewRepresentable {
     let text: String
     let fontOption: ReaderFontOption
@@ -76,28 +77,34 @@ struct FanqieParagraphView: UIViewRepresentable {
                 .font: font,
                 .foregroundColor: textColor,
                 .paragraphStyle: style,
-                .kern: 0.35
+                .kern: 0.3
             ]
         )
 
         if showCommentBubble && commentCount > 0 {
             let countStr = ReaderTheme.formatCount(commentCount)
-            let pillImage = Self.renderCommentPill(
+            let pillImage = Self.renderOutlinedCommentPill(
                 text: countStr,
-                bgColor: ReaderTheme.bubbleUI(isDark),
-                fgColor: ReaderTheme.mutedUI(isDark)
+                borderColor: isDark
+                    ? UIColor.white.withAlphaComponent(0.20)
+                    : UIColor.black.withAlphaComponent(0.18),
+                fillColor: isDark
+                    ? UIColor.white.withAlphaComponent(0.03)
+                    : UIColor.black.withAlphaComponent(0.02),
+                fgColor: isDark
+                    ? UIColor(white: 0.62, alpha: 1.0)
+                    : UIColor(white: 0.44, alpha: 1.0)
             )
-            // Small leading non-breaking space so pill sits snugly right after final punctuation
+            // Breathing gap between final punctuation and the outlined bubble (matches screenshot)
             let spacer = NSAttributedString(
-                string: "\u{200A}\u{2009}",
-                attributes: [.font: font, .paragraphStyle: style]
+                string: "\u{2003}\u{200A}",
+                attributes: [.font: UIFont.systemFont(ofSize: max(10, fontSize * 0.55)), .paragraphStyle: style]
             )
             attributed.append(spacer)
 
             let attachment = NSTextAttachment()
             attachment.image = pillImage
-            // Vertically align pill nicely with CJK character midline
-            let yOffset = (font.capHeight - pillImage.size.height) / 2.0 + 1.0
+            let yOffset = (font.capHeight - pillImage.size.height) / 2.0 + 0.5
             attachment.bounds = CGRect(origin: CGPoint(x: 0, y: yOffset), size: pillImage.size)
 
             let attachRange = NSRange(location: attributed.length, length: 1)
@@ -113,17 +120,23 @@ struct FanqieParagraphView: UIViewRepresentable {
         tv.invalidateIntrinsicContentSize()
     }
 
-    private static func renderCommentPill(text: String, bgColor: UIColor, fgColor: UIColor) -> UIImage {
-        let labelFont = UIFont.systemFont(ofSize: 10.5, weight: .medium)
+    private static func renderOutlinedCommentPill(
+        text: String,
+        borderColor: UIColor,
+        fillColor: UIColor,
+        fgColor: UIColor
+    ) -> UIImage {
+        let labelFont = UIFont.monospacedDigitSystemFont(ofSize: 11.0, weight: .regular)
         let textSize = (text as NSString).size(withAttributes: [.font: labelFont])
-        let iconCfg = UIImage.SymbolConfiguration(pointSize: 9.0, weight: .semibold)
-        let iconImg = UIImage(systemName: "bubble.right.fill", withConfiguration: iconCfg)?
+        let iconCfg = UIImage.SymbolConfiguration(pointSize: 10.0, weight: .regular)
+        let iconImg = UIImage(systemName: "message", withConfiguration: iconCfg)?
             .withTintColor(fgColor, renderingMode: .alwaysOriginal)
 
-        let padH: CGFloat = 6.5
-        let iconW: CGFloat = iconImg != nil ? 11.0 : 0
-        let gap: CGFloat = iconImg != nil ? 2.5 : 0
-        let pillH: CGFloat = 17.5
+        let padH: CGFloat = 7.5
+        let iconW: CGFloat = iconImg != nil ? 12.0 : 0
+        let gap: CGFloat = iconImg != nil ? 3.5 : 0
+        let pillH: CGFloat = 20.0
+        let strokeW: CGFloat = 0.85
         let pillW: CGFloat = ceil(padH + iconW + gap + textSize.width + padH)
         let size = CGSize(width: pillW, height: pillH)
 
@@ -131,15 +144,18 @@ struct FanqieParagraphView: UIViewRepresentable {
         format.opaque = false
         let renderer = UIGraphicsImageRenderer(size: size, format: format)
         return renderer.image { _ in
-            let rect = CGRect(origin: .zero, size: size)
-            let path = UIBezierPath(roundedRect: rect, cornerRadius: pillH / 2.0)
-            bgColor.setFill()
+            let rect = CGRect(origin: .zero, size: size).insetBy(dx: strokeW / 2, dy: strokeW / 2)
+            let path = UIBezierPath(roundedRect: rect, cornerRadius: rect.height / 2.0)
+            fillColor.setFill()
             path.fill()
+            borderColor.setStroke()
+            path.lineWidth = strokeW
+            path.stroke()
 
             var drawX = padH
             if let iconImg {
-                let ih: CGFloat = 10.0
-                iconImg.draw(in: CGRect(x: drawX, y: (pillH - ih) / 2.0 + 0.5, width: iconW, height: ih))
+                let ih: CGFloat = 11.0
+                iconImg.draw(in: CGRect(x: drawX, y: (pillH - ih) / 2.0 + 0.3, width: iconW, height: ih))
                 drawX += iconW + gap
             }
             (text as NSString).draw(
@@ -168,7 +184,6 @@ struct FanqieParagraphView: UIViewRepresentable {
                 let pt = CGPoint(x: loc.x - tv.textContainerInset.left, y: loc.y - tv.textContainerInset.top)
                 let glyphRange = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
                 var rect = lm.boundingRect(forGlyphRange: glyphRange, in: tc)
-                // Generous touch target around the tiny pill bubble
                 rect = rect.insetBy(dx: -14, dy: -12)
                 if rect.contains(pt) {
                     parent.onTapComment()

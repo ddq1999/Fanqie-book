@@ -55,11 +55,11 @@ final class BookshelfStore: ObservableObject {
         }
         fontOptionRaw = ud.string(forKey: "fanqieshell.reader.fontOption") ?? ReaderFontOption.pingFang.rawValue
         let savedFont = ud.double(forKey: "fanqieshell.reader.fontSize")
-        fontSize = savedFont > 0 ? savedFont : 19
+        fontSize = savedFont > 0 ? savedFont : 18.5
         let savedLine = ud.double(forKey: "fanqieshell.reader.lineSpacing")
-        lineSpacing = savedLine > 0 ? savedLine : 10
+        lineSpacing = savedLine > 0 ? savedLine : 8
         let savedPara = ud.double(forKey: "fanqieshell.reader.paraSpacing")
-        paragraphSpacing = savedPara > 0 ? savedPara : 14
+        paragraphSpacing = savedPara > 0 ? savedPara : 18
         let savedPad = ud.double(forKey: "fanqieshell.reader.sidePadding")
         sidePadding = savedPad > 0 ? savedPad : 18
         firstLineIndent = ud.object(forKey: "fanqieshell.reader.firstLineIndent") != nil

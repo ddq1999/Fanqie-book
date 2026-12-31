@@ -385,9 +385,9 @@ enum ReaderTheme {
     static let lightSurface = Color(red: 241 / 255, green: 235 / 255, blue: 224 / 255)
     static let lightBubbleUI = UIColor(red: 226 / 255, green: 219 / 255, blue: 207 / 255, alpha: 1)
 
-    static let darkBg = Color(red: 18 / 255, green: 18 / 255, blue: 20 / 255)
-    static let darkText = Color(red: 205 / 255, green: 200 / 255, blue: 192 / 255)
-    static let darkTextUI = UIColor(red: 205 / 255, green: 200 / 255, blue: 192 / 255, alpha: 1)
+    static let darkBg = Color(red: 17 / 255, green: 18 / 255, blue: 21 / 255)
+    static let darkText = Color(red: 217 / 255, green: 213 / 255, blue: 206 / 255)
+    static let darkTextUI = UIColor(red: 217 / 255, green: 213 / 255, blue: 206 / 255, alpha: 1)
     static let darkMuted = Color(red: 122 / 255, green: 118 / 255, blue: 112 / 255)
     static let darkMutedUI = UIColor(red: 135 / 255, green: 130 / 255, blue: 124 / 255, alpha: 1)
     static let darkSurface = Color(red: 26 / 255, green: 27 / 255, blue: 30 / 255)
