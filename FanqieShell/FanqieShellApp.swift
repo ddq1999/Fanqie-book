@@ -54,8 +54,14 @@ struct ContentView: View {
             }
         }
         .preferredColorScheme(store.isDarkMode ? .dark : .light)
-        .fullScreenCover(item: $readerLaunch) { ctx in
-            ReaderView(launch: ctx, store: store)
+        .overlay {
+            if let ctx = readerLaunch {
+                BookCoverReaderHost(launch: ctx, store: store) {
+                    readerLaunch = nil
+                }
+                .id(ctx.id)
+                .ignoresSafeArea()
+            }
         }
         .onOpenURL { url in
             if url.isFileURL {

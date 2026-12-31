@@ -24,6 +24,7 @@ private struct FullscreenImageItem: Identifiable {
 struct ReaderView: View {
     let launch: ReaderLaunchContext
     @ObservedObject var store: BookshelfStore
+    var onRequestClose: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     @State private var chapters: [LoadedChapter] = []
@@ -41,8 +42,6 @@ struct ReaderView: View {
     @State private var zoomedImage: FullscreenImageItem?
     @State private var inFlightNextIds: Set<String> = []
     @State private var inFlightStatsIds: Set<String> = []
-    @State private var edgeDragX: CGFloat = 0
-    @State private var isEdgeDismissing = false
 
     private var activeChapter: ChapterContent? {
         chapters.first(where: { $0.content.itemId == activeItemId })?.content ?? chapters.first?.content
@@ -53,19 +52,17 @@ struct ReaderView: View {
     private var muted: Color { ReaderTheme.muted(store.isDarkMode) }
     private var surface: Color { ReaderTheme.surface(store.isDarkMode) }
 
-    var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                // Dimmed scrim revealed as reader slides right during edge swipe
-                if edgeDragX > 0 {
-                    Color.black
-                        .opacity(max(0, 0.25 * (1.0 - Double(edgeDragX / max(geo.size.width, 1)))))
-                        .ignoresSafeArea()
-                        .allowsHitTesting(false)
-                }
+    private func closeReader() {
+        if let onRequestClose {
+            onRequestClose()
+        } else {
+            dismiss()
+        }
+    }
 
-                ZStack {
-                    bg.ignoresSafeArea()
+    var body: some View {
+        ZStack {
+            bg.ignoresSafeArea()
 
             if isInitialLoading {
                 VStack(spacing: 12) {
@@ -86,7 +83,7 @@ struct ReaderView: View {
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 32)
                     HStack(spacing: 12) {
-                        Button("返回") { dismiss() }
+                        Button("返回") { closeReader() }
                             .buttonStyle(.bordered)
                         Button("重试") {
                             Task { await loadInitial(targetItemId: launch.itemId) }
@@ -118,44 +115,6 @@ struct ReaderView: View {
                 }
                 .allowsHitTesting(false)
                 .transition(.opacity)
-            }
-                }
-                .offset(x: edgeDragX)
-                .shadow(color: .black.opacity(edgeDragX > 0 ? 0.28 : 0), radius: 14, x: -6, y: 0)
-
-                // Left-edge swipe-right zone (sits cleanly inside blank left margin, never covers text or bubbles)
-                Color.clear
-                    .frame(width: 22)
-                    .contentShape(Rectangle())
-                    .ignoresSafeArea()
-                    .gesture(
-                        DragGesture(minimumDistance: 10, coordinateSpace: .global)
-                            .onChanged { value in
-                                guard !isEdgeDismissing else { return }
-                                let dx = value.translation.width
-                                let dy = value.translation.height
-                                guard dx > 0 && (edgeDragX > 0 || dx > abs(dy) * 1.1) else { return }
-                                edgeDragX = dx
-                            }
-                            .onEnded { value in
-                                guard !isEdgeDismissing else { return }
-                                let shouldDismiss = value.translation.width > 90
-                                    || value.predictedEndTranslation.width > 160
-                                if shouldDismiss && value.translation.width > 20 {
-                                    isEdgeDismissing = true
-                                    withAnimation(.easeOut(duration: 0.2)) {
-                                        edgeDragX = geo.size.width + 24
-                                    }
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-                                        dismiss()
-                                    }
-                                } else {
-                                    withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
-                                        edgeDragX = 0
-                                    }
-                                }
-                            }
-                    )
             }
         }
         .preferredColorScheme(store.isDarkMode ? .dark : .light)
@@ -412,7 +371,7 @@ struct ReaderView: View {
             // Top bar (100% solid opaque surface so text never bleeds through)
             HStack(spacing: 12) {
                 Button {
-                    dismiss()
+                    closeReader()
                 } label: {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 18, weight: .semibold))
