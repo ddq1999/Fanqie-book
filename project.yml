@@ -16,10 +16,16 @@ targets:
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: JSON Backup
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - public.json
+              - public.plain-text
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ddq1999.fanqiereader
-        MARKETING_VERSION: "2.1"
-        CURRENT_PROJECT_VERSION: "6"
+        MARKETING_VERSION: "2.2"
+        CURRENT_PROJECT_VERSION: "7"
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"

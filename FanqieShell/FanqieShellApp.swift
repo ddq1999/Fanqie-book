@@ -57,5 +57,10 @@ struct ContentView: View {
         .fullScreenCover(item: $readerLaunch) { ctx in
             ReaderView(launch: ctx, store: store)
         }
+        .onOpenURL { url in
+            if url.isFileURL {
+                store.importBackup(from: url)
+            }
+        }
     }
 }

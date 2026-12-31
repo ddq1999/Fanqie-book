@@ -228,13 +228,52 @@ final class BookshelfStore: ObservableObject {
     func importBackup(from url: URL) {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url),
-              let backup = try? JSONDecoder().decode(BookshelfBackup.self, from: data) else {
-            showToast("导入失败：备份文件格式不正确")
+
+        var rawData: Data?
+        var readError: Error?
+
+        // Direct read first (works immediately for asCopy: true URLs), fallback to NSFileCoordinator
+        do {
+            rawData = try Data(contentsOf: url)
+        } catch {
+            readError = error
+            var coordErr: NSError?
+            let coordinator = NSFileCoordinator()
+            coordinator.coordinate(readingItemAt: url, options: .withoutChanges, error: &coordErr) { targetURL in
+                do {
+                    rawData = try Data(contentsOf: targetURL)
+                } catch {
+                    readError = error
+                }
+            }
+            if let coordErr, rawData == nil {
+                readError = coordErr
+            }
+        }
+
+        guard let data = rawData else {
+            showToast("读取失败：\(readError?.localizedDescription ?? "无法访问该文件")")
             return
         }
+
+        // Accept either BookshelfBackup envelope OR plain [BookItem] array
+        let decodedItems: [BookItem]?
+        let decoder = JSONDecoder()
+        if let backup = try? decoder.decode(BookshelfBackup.self, from: data) {
+            decodedItems = backup.items
+        } else if let direct = try? decoder.decode([BookItem].self, from: data) {
+            decodedItems = direct
+        } else {
+            decodedItems = nil
+        }
+
+        guard let incomingList = decodedItems else {
+            showToast("导入失败：备份文件格式不兼容")
+            return
+        }
+
         var count = 0
-        for incoming in backup.items {
+        for incoming in incomingList {
             if let idx = items.firstIndex(where: { $0.bookId == incoming.bookId }) {
                 var e = items[idx]
                 if incoming.inShelf { e.inShelf = true }

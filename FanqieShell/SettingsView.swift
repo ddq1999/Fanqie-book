@@ -70,7 +70,7 @@ struct SettingsView: View {
                     HStack {
                         Text("版本")
                         Spacer()
-                        Text("2.0（纯原生阅读器）").foregroundColor(.secondary)
+                        Text("\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.2") (Build \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "7"))").foregroundColor(.secondary)
                     }
                 }
             }
@@ -78,10 +78,17 @@ struct SettingsView: View {
             .onAppear {
                 cacheText = BookSourceClient.shared.cacheSizeText()
             }
-            .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json]) { result in
-                if case .success(let url) = result {
-                    store.importBackup(from: url)
-                }
+            .sheet(isPresented: $showImporter) {
+                JSONDocumentPicker(
+                    onPick: { url in
+                        showImporter = false
+                        store.importBackup(from: url)
+                    },
+                    onError: { msg in
+                        showImporter = false
+                        store.showToast(msg)
+                    }
+                )
             }
         }
     }

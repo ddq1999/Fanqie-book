@@ -2,19 +2,6 @@ import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
 
-private struct ShareSheetItem: Identifiable {
-    let id = UUID()
-    let url: URL
-}
-
-private struct ActivityShareView: UIViewControllerRepresentable {
-    let url: URL
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url], applicationActivities: nil)
-    }
-    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
-}
-
 struct BookshelfView: View {
     @ObservedObject var store: BookshelfStore
     let onOpenReader: (ReaderLaunchContext) -> Void
@@ -81,14 +68,18 @@ struct BookshelfView: View {
 
                     Menu {
                         Button {
-                            if let fileURL = store.makeBackupFileURL() {
-                                shareItem = ShareSheetItem(url: fileURL)
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                                if let fileURL = store.makeBackupFileURL() {
+                                    shareItem = ShareSheetItem(url: fileURL)
+                                }
                             }
                         } label: {
                             Label("导出备份（换签迁移）", systemImage: "square.and.arrow.up")
                         }
                         Button {
-                            showImporter = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                                showImporter = true
+                            }
                         } label: {
                             Label("导入备份恢复数据", systemImage: "square.and.arrow.down")
                         }
@@ -100,10 +91,17 @@ struct BookshelfView: View {
             .sheet(item: $shareItem) { item in
                 ActivityShareView(url: item.url)
             }
-            .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json]) { result in
-                if case .success(let url) = result {
-                    store.importBackup(from: url)
-                }
+            .sheet(isPresented: $showImporter) {
+                JSONDocumentPicker(
+                    onPick: { url in
+                        showImporter = false
+                        store.importBackup(from: url)
+                    },
+                    onError: { msg in
+                        showImporter = false
+                        store.showToast(msg)
+                    }
+                )
             }
         }
     }
