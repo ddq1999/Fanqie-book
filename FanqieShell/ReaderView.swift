@@ -16,6 +16,11 @@ private struct CommentSheetTarget: Identifiable {
     let totalHint: Int
 }
 
+private struct FullscreenImageItem: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
 struct ReaderView: View {
     let launch: ReaderLaunchContext
     @ObservedObject var store: BookshelfStore
@@ -27,13 +32,13 @@ struct ReaderView: View {
     @State private var activeItemId: String = ""
     @State private var isInitialLoading = true
     @State private var loadError: String?
-    @State private var isLoadingNext = false
     @State private var isLoadingPrev = false
 
     @State private var showChrome = false
     @State private var showCatalog = false
     @State private var showSettings = false
     @State private var commentTarget: CommentSheetTarget?
+    @State private var zoomedImage: FullscreenImageItem?
     @State private var inFlightNextIds: Set<String> = []
     @State private var inFlightStatsIds: Set<String> = []
 
@@ -95,9 +100,9 @@ struct ReaderView: View {
                         .foregroundColor(store.isDarkMode ? .black : .white)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 9)
-                        .background((store.isDarkMode ? Color.white : Color.black).opacity(0.86))
+                        .background((store.isDarkMode ? Color.white : Color.black).opacity(0.90))
                         .clipShape(Capsule())
-                        .padding(.bottom, showChrome ? 104 : 44)
+                        .padding(.bottom, showChrome ? 92 : 42)
                 }
                 .allowsHitTesting(false)
                 .transition(.opacity)
@@ -135,6 +140,9 @@ struct ReaderView: View {
         .sheet(item: $commentTarget) { target in
             ParagraphCommentsSheet(target: target, isDark: store.isDarkMode)
         }
+        .fullScreenCover(item: $zoomedImage) { item in
+            FullscreenImageViewer(url: item.url)
+        }
     }
 
     // MARK: - Seamless Vertical Infinite Scrolling
@@ -159,7 +167,7 @@ struct ReaderView: View {
                             }
                             .foregroundColor(muted)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 16)
+                            .padding(.vertical, 14)
                         }
                         .buttonStyle(.plain)
                         .disabled(isLoadingPrev)
@@ -170,7 +178,6 @@ struct ReaderView: View {
                             .id(loaded.id)
                     }
 
-                    // Bottom sentinel for seamless next-chapter loading
                     if let last = chapters.last?.content {
                         if let nextId = last.nextItemId, !nextId.isEmpty {
                             HStack(spacing: 8) {
@@ -182,7 +189,7 @@ struct ReaderView: View {
                                     .foregroundColor(muted)
                             }
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 36)
+                            .padding(.vertical, 38)
                             .id("sentinel-\(nextId)")
                             .onAppear {
                                 Task { await appendNextChapter(nextId: nextId) }
@@ -203,16 +210,10 @@ struct ReaderView: View {
                         }
                     }
                 }
-                .padding(.bottom, 32)
-            }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    showChrome.toggle()
-                }
+                .padding(.bottom, 36)
             }
             .simultaneousGesture(
-                DragGesture(minimumDistance: 12).onChanged { _ in
+                DragGesture(minimumDistance: 14).onChanged { _ in
                     if showChrome {
                         withAnimation(.easeOut(duration: 0.16)) {
                             showChrome = false
@@ -231,16 +232,16 @@ struct ReaderView: View {
                 Rectangle()
                     .fill(muted.opacity(0.18))
                     .frame(height: 0.6)
-                    .padding(.horizontal, 22)
-                    .padding(.top, 24)
+                    .padding(.horizontal, store.sidePadding)
+                    .padding(.top, 26)
             }
 
-            // Chapter header
+            // Chapter header matching official Fanqie Novel spacing
             VStack(alignment: .leading, spacing: 6) {
                 Text(ch.title)
-                    .font(.system(size: store.fontSize + 5, weight: .bold))
+                    .font(Font(store.fontOption.uiFont(size: CGFloat(store.fontSize + 5), weight: .bold)))
                     .foregroundColor(fg)
-                    .lineSpacing(4)
+                    .lineSpacing(5)
                 let sub = ch.totalChapters > 0
                     ? "第 \(ch.chapterIndex + 1) / \(ch.totalChapters) 章 · \(ch.wordCount) 字"
                     : "第 \(ch.chapterIndex + 1) 章 · \(ch.wordCount) 字"
@@ -248,9 +249,12 @@ struct ReaderView: View {
                     .font(.caption2)
                     .foregroundColor(muted)
             }
-            .padding(.horizontal, 22)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, store.sidePadding)
             .padding(.top, isFirst ? 20 : 28)
             .padding(.bottom, 22)
+            .contentShape(Rectangle())
+            .onTapGesture { toggleChrome() }
             .onAppear {
                 markActiveChapter(ch)
                 if let nextId = ch.nextItemId, !nextId.isEmpty {
@@ -259,12 +263,11 @@ struct ReaderView: View {
                 ensureParagraphStats(for: ch.itemId)
             }
 
-            // Chapter body paragraphs
-            ForEach(ch.blocks) { block in
-                paragraphRow(chapter: ch, block: block, commentCount: loaded.stats[block.paraIndex] ?? 0)
+            // Use array offset as stable unique ID (fixes collision when image blocks have para_index == null!)
+            ForEach(Array(ch.blocks.enumerated()), id: \.offset) { offset, block in
+                blockRow(chapter: ch, block: block, stats: loaded.stats)
                     .onAppear {
-                        // Trigger seamless preload when approaching last 5 paragraphs
-                        if block.paraIndex >= max(0, ch.blocks.count - 5),
+                        if offset >= max(0, ch.blocks.count - 5),
                            ch.itemId == chapters.last?.content.itemId,
                            let nextId = ch.nextItemId, !nextId.isEmpty {
                             Task { await appendNextChapter(nextId: nextId) }
@@ -278,64 +281,85 @@ struct ReaderView: View {
     }
 
     @ViewBuilder
-    private func paragraphRow(chapter: ChapterContent, block: ChapterBlock, commentCount: Int) -> some View {
+    private func blockRow(chapter: ChapterContent, block: ChapterBlock, stats: [Int: Int]) -> some View {
         let trimmed = block.content.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty {
-            VStack(alignment: .leading, spacing: 4) {
-                if store.showParagraphComments && commentCount > 0 {
-                    // Use inline Text + Button bubble right below/beside end of paragraph for clean native wrapping
-                    let label = "  \(ReaderTheme.formatCount(commentCount))"
-                    HStack(alignment: .bottom, spacing: 0) {
-                        Text(trimmed)
-                            .font(.system(size: store.fontSize))
-                            .foregroundColor(fg)
-                            .lineSpacing(store.lineSpacing)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .overlay(alignment: .bottomTrailing) {
-                                Button {
-                                    commentTarget = CommentSheetTarget(
-                                        bookId: launch.bookId,
-                                        itemId: chapter.itemId,
-                                        paraIndex: block.paraIndex,
-                                        quote: trimmed,
-                                        totalHint: commentCount
-                                    )
-                                } label: {
-                                    HStack(spacing: 2) {
-                                        Image(systemName: "bubble.right.fill")
-                                            .font(.system(size: 8.5))
-                                        Text(label.trimmingCharacters(in: .whitespaces))
-                                            .font(.system(size: 10.5, weight: .medium))
-                                    }
-                                    .foregroundColor(muted)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2.5)
-                                    .background(surface)
-                                    .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-                                .offset(y: 4)
+        if block.isImage {
+            if let imgURL = BookSourceClient.shared.resolveImageURL(trimmed) {
+                Button {
+                    zoomedImage = FullscreenImageItem(url: imgURL)
+                } label: {
+                    AsyncImage(url: imgURL) { phase in
+                        switch phase {
+                        case .success(let image):
+                            image
+                                .resizable()
+                                .scaledToFit()
+                                .frame(maxWidth: .infinity, maxHeight: 420)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        case .failure:
+                            HStack(spacing: 6) {
+                                Image(systemName: "photo")
+                                Text("图片加载失败（点按重试）")
                             }
+                            .font(.caption)
+                            .foregroundColor(muted)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 28)
+                            .background(surface)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        default:
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(surface)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 180)
+                                .overlay(ProgressView().tint(ReaderTheme.accent))
+                        }
                     }
-                } else {
-                    Text(trimmed)
-                        .font(.system(size: store.fontSize))
-                        .foregroundColor(fg)
-                        .lineSpacing(store.lineSpacing)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .buttonStyle(.plain)
+                .padding(.horizontal, store.sidePadding)
+                .padding(.vertical, 10)
             }
-            .padding(.horizontal, 22)
-            .padding(.bottom, max(12, store.lineSpacing + 4))
+        } else if !trimmed.isEmpty {
+            let pIdx = block.paraIndex
+            let count = pIdx.flatMap { stats[$0] } ?? 0
+            FanqieParagraphView(
+                text: trimmed,
+                fontOption: store.fontOption,
+                fontSize: CGFloat(store.fontSize),
+                lineSpacing: CGFloat(store.lineSpacing),
+                firstLineIndent: store.firstLineIndent,
+                isDark: store.isDarkMode,
+                commentCount: count,
+                showCommentBubble: store.showParagraphComments && pIdx != nil,
+                onTapComment: {
+                    guard let pIdx else { return }
+                    commentTarget = CommentSheetTarget(
+                        bookId: launch.bookId,
+                        itemId: chapter.itemId,
+                        paraIndex: pIdx,
+                        quote: trimmed,
+                        totalHint: count
+                    )
+                },
+                onTapBody: { toggleChrome() }
+            )
+            .padding(.horizontal, store.sidePadding)
+            .padding(.bottom, store.paragraphSpacing)
         }
     }
 
-    // MARK: - Top & Bottom Chrome Overlay
+    private func toggleChrome() {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            showChrome.toggle()
+        }
+    }
+
+    // MARK: - Solid, Pixel-Aligned Top & Bottom Chrome Bars
 
     private var chromeOverlay: some View {
         VStack(spacing: 0) {
-            // Top bar
+            // Top bar (100% solid opaque surface so text never bleeds through)
             HStack(spacing: 12) {
                 Button {
                     dismiss()
@@ -346,7 +370,7 @@ struct ReaderView: View {
                         .frame(width: 36, height: 36)
                 }
 
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(bookMeta?.bookName ?? launch.bookName)
                         .font(.caption.weight(.semibold))
                         .foregroundColor(muted)
@@ -387,19 +411,18 @@ struct ReaderView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(surface.opacity(0.96).ignoresSafeArea(edges: .top))
+            .background(surface.ignoresSafeArea(edges: .top))
             .overlay(alignment: .bottom) {
-                Rectangle().fill(muted.opacity(0.16)).frame(height: 0.5)
+                Rectangle().fill(muted.opacity(0.18)).frame(height: 0.5)
             }
 
             Spacer()
 
-            // Bottom bar
-            HStack {
+            // Bottom bar (100% opaque, fixed equal-height columns so icons & labels align on one horizontal line)
+            HStack(spacing: 0) {
                 bottomChromeButton(icon: "list.bullet", label: "目录") {
                     showCatalog = true
                 }
-                Spacer()
                 bottomChromeButton(
                     icon: store.isDarkMode ? "sun.max.fill" : "moon.fill",
                     label: store.isDarkMode ? "白天" : "夜晚"
@@ -408,7 +431,6 @@ struct ReaderView: View {
                         store.isDarkMode.toggle()
                     }
                 }
-                Spacer()
                 bottomChromeButton(
                     icon: store.showParagraphComments ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right",
                     label: store.showParagraphComments ? "段评开" : "段评关",
@@ -419,31 +441,34 @@ struct ReaderView: View {
                         ensureParagraphStats(for: ch.itemId)
                     }
                 }
-                Spacer()
                 bottomChromeButton(icon: "textformat.size", label: "排版") {
                     showSettings = true
                 }
             }
-            .padding(.horizontal, 28)
+            .padding(.horizontal, 10)
             .padding(.top, 10)
-            .padding(.bottom, 12)
-            .background(surface.opacity(0.96).ignoresSafeArea(edges: .bottom))
+            .padding(.bottom, 8)
+            .background(surface.ignoresSafeArea(edges: .bottom))
             .overlay(alignment: .top) {
-                Rectangle().fill(muted.opacity(0.16)).frame(height: 0.5)
+                Rectangle().fill(muted.opacity(0.18)).frame(height: 0.5)
             }
         }
     }
 
     private func bottomChromeButton(icon: String, label: String, tint: Color? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 4) {
+            VStack(spacing: 5) {
                 Image(systemName: icon)
-                    .font(.system(size: 18, weight: .medium))
+                    .font(.system(size: 19, weight: .medium))
+                    .frame(width: 24, height: 22)
                 Text(label)
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
             }
             .foregroundColor(tint ?? fg)
-            .frame(minWidth: 54)
+            .frame(maxWidth: .infinity)
+            .frame(height: 46)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -482,7 +507,6 @@ struct ReaderView: View {
             markActiveChapter(firstCh)
             ensureParagraphStats(for: firstCh.itemId)
 
-            // Silently preload next chapter for truly seamless scrolling
             if let nextId = firstCh.nextItemId, !nextId.isEmpty {
                 preloadChapter(nextId)
             }
@@ -515,24 +539,17 @@ struct ReaderView: View {
         guard !chapters.contains(where: { $0.id == nextId }),
               !inFlightNextIds.contains(nextId) else { return }
         inFlightNextIds.insert(nextId)
-        isLoadingNext = true
-        defer {
-            inFlightNextIds.remove(nextId)
-            isLoadingNext = false
-        }
+        defer { inFlightNextIds.remove(nextId) }
         do {
             let ch = try await BookSourceClient.shared.fetchChapter(bookId: launch.bookId, itemId: nextId)
             if !chapters.contains(where: { $0.id == ch.itemId }) {
                 chapters.append(LoadedChapter(content: ch, stats: [:]))
                 ensureParagraphStats(for: ch.itemId)
             }
-            // Keep memory tidy for huge marathon sessions (max 8 chapters mounted)
             if chapters.count > 8 {
                 chapters.removeFirst(chapters.count - 8)
             }
-        } catch {
-            // Silent retry on next scroll appearance
-        }
+        } catch {}
     }
 
     private func prependPreviousChapter(prevId: String, proxy: ScrollViewProxy, anchorId: String) async {
@@ -588,6 +605,37 @@ struct ReaderView: View {
     }
 }
 
+// MARK: - Fullscreen Image Viewer
+
+private struct FullscreenImageViewer: View {
+    let url: URL
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black.ignoresSafeArea()
+            AsyncImage(url: url) { phase in
+                switch phase {
+                case .success(let image):
+                    image.resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: .infinity)
+                default:
+                    ProgressView().tint(.white)
+                }
+            }
+            .onTapGesture { dismiss() }
+
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.title)
+                    .foregroundColor(.white.opacity(0.85))
+                    .padding(20)
+            }
+        }
+    }
+}
+
 // MARK: - Paragraph Comments Sheet (段评)
 
 private struct ParagraphCommentsSheet: View {
@@ -607,7 +655,6 @@ private struct ParagraphCommentsSheet: View {
         NavigationView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    // Original paragraph quote
                     HStack(alignment: .top, spacing: 10) {
                         RoundedRectangle(cornerRadius: 2)
                             .fill(ReaderTheme.accent)
@@ -832,30 +879,40 @@ private struct ReaderSettingsSheet: View {
                     .padding(.vertical, 4)
                 }
 
-                Section("排版") {
-                    HStack {
-                        Text("字号")
-                        Spacer()
-                        Text("\(Int(store.fontSize)) pt").foregroundColor(.secondary)
+                Section("字体") {
+                    HStack(spacing: 8) {
+                        ForEach(ReaderFontOption.allCases) { opt in
+                            Button {
+                                store.fontOption = opt
+                            } label: {
+                                Text(opt.title)
+                                    .font(.caption.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 9)
+                                    .background(store.fontOption == opt ? ReaderTheme.accent : Color.secondary.opacity(0.15))
+                                    .foregroundColor(store.fontOption == opt ? .white : .primary)
+                                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
-                    Slider(value: $store.fontSize, in: 14...28, step: 1)
-                        .tint(ReaderTheme.accent)
+                    .padding(.vertical, 2)
+                }
 
-                    HStack {
-                        Text("行距")
-                        Spacer()
-                        Text("\(Int(store.lineSpacing)) pt").foregroundColor(.secondary)
-                    }
-                    Slider(value: $store.lineSpacing, in: 4...20, step: 1)
-                        .tint(ReaderTheme.accent)
+                Section("排版（对齐原版番茄小说）") {
+                    sliderRow(title: "字号", value: $store.fontSize, range: 14...28, unit: "pt")
+                    sliderRow(title: "行距", value: $store.lineSpacing, range: 4...20, unit: "pt")
+                    sliderRow(title: "段距", value: $store.paragraphSpacing, range: 6...28, unit: "pt")
+                    sliderRow(title: "页边距", value: $store.sidePadding, range: 12...32, unit: "pt")
+                    Toggle("首行缩进（两格）", isOn: $store.firstLineIndent)
                 }
 
                 Section("阅读体验") {
-                    Toggle("显示段评气泡", isOn: $store.showParagraphComments)
+                    Toggle("显示句尾段评气泡", isOn: $store.showParagraphComments)
                     Toggle("阅读时保持屏幕常亮", isOn: $store.keepScreenAwake)
                 }
             }
-            .navigationTitle("阅读设置")
+            .navigationTitle("排版设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -864,7 +921,19 @@ private struct ReaderSettingsSheet: View {
             }
         }
         .preferredColorScheme(store.isDarkMode ? .dark : .light)
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
+    }
+
+    private func sliderRow(title: String, value: Binding<Double>, range: ClosedRange<Double>, unit: String) -> some View {
+        VStack(spacing: 4) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text("\(Int(value.wrappedValue)) \(unit)").foregroundColor(.secondary)
+            }
+            Slider(value: value, in: range, step: 1)
+                .tint(ReaderTheme.accent)
+        }
     }
 
     private func modeButton(title: String, icon: String, isSelected: Bool, action: @escaping () -> Void) -> some View {

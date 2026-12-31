@@ -1,25 +1,25 @@
-name: FanqieShell
+name: FanqieReader
 options:
-  bundleIdPrefix: com.example
+  bundleIdPrefix: com.ddq1999
   deploymentTarget:
     iOS: "16.0"
 targets:
-  FanqieShell:
+  FanqieReader:
     type: application
     platform: iOS
     sources: [FanqieShell]
     info:
       path: FanqieShell/Info.plist
       properties:
-        CFBundleDisplayName: 番茄阅读
+        CFBundleDisplayName: 番茄原生
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.example.fanqieshell
-        MARKETING_VERSION: "2.0"
-        CURRENT_PROJECT_VERSION: "5"
+        PRODUCT_BUNDLE_IDENTIFIER: com.ddq1999.fanqiereader
+        MARKETING_VERSION: "2.1"
+        CURRENT_PROJECT_VERSION: "6"
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"

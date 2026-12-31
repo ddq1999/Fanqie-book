@@ -6,15 +6,27 @@ final class BookshelfStore: ObservableObject {
     @Published private(set) var items: [BookItem] = []
     @Published var toastMessage: String?
 
-    // Global Reader Settings
+    // Global Reader Settings (tuned to match official Fanqie Novel defaults)
     @Published var isDarkMode: Bool {
         didSet { UserDefaults.standard.set(isDarkMode, forKey: "fanqieshell.theme.isDark") }
+    }
+    @Published var fontOptionRaw: String {
+        didSet { UserDefaults.standard.set(fontOptionRaw, forKey: "fanqieshell.reader.fontOption") }
     }
     @Published var fontSize: Double {
         didSet { UserDefaults.standard.set(fontSize, forKey: "fanqieshell.reader.fontSize") }
     }
     @Published var lineSpacing: Double {
         didSet { UserDefaults.standard.set(lineSpacing, forKey: "fanqieshell.reader.lineSpacing") }
+    }
+    @Published var paragraphSpacing: Double {
+        didSet { UserDefaults.standard.set(paragraphSpacing, forKey: "fanqieshell.reader.paraSpacing") }
+    }
+    @Published var sidePadding: Double {
+        didSet { UserDefaults.standard.set(sidePadding, forKey: "fanqieshell.reader.sidePadding") }
+    }
+    @Published var firstLineIndent: Bool {
+        didSet { UserDefaults.standard.set(firstLineIndent, forKey: "fanqieshell.reader.firstLineIndent") }
     }
     @Published var showParagraphComments: Bool {
         didSet { UserDefaults.standard.set(showParagraphComments, forKey: "fanqieshell.reader.showComments") }
@@ -24,6 +36,11 @@ final class BookshelfStore: ObservableObject {
     }
     @Published var sourceBaseURL: String {
         didSet { UserDefaults.standard.set(sourceBaseURL, forKey: "fanqieshell.source.baseURL") }
+    }
+
+    var fontOption: ReaderFontOption {
+        get { ReaderFontOption(rawValue: fontOptionRaw) ?? .pingFang }
+        set { fontOptionRaw = newValue.rawValue }
     }
 
     private let storageKey = "fanqieshell.bookshelf.v1"
@@ -36,10 +53,17 @@ final class BookshelfStore: ObservableObject {
         } else {
             isDarkMode = UITraitCollection.current.userInterfaceStyle == .dark
         }
+        fontOptionRaw = ud.string(forKey: "fanqieshell.reader.fontOption") ?? ReaderFontOption.pingFang.rawValue
         let savedFont = ud.double(forKey: "fanqieshell.reader.fontSize")
         fontSize = savedFont > 0 ? savedFont : 19
         let savedLine = ud.double(forKey: "fanqieshell.reader.lineSpacing")
         lineSpacing = savedLine > 0 ? savedLine : 10
+        let savedPara = ud.double(forKey: "fanqieshell.reader.paraSpacing")
+        paragraphSpacing = savedPara > 0 ? savedPara : 14
+        let savedPad = ud.double(forKey: "fanqieshell.reader.sidePadding")
+        sidePadding = savedPad > 0 ? savedPad : 18
+        firstLineIndent = ud.object(forKey: "fanqieshell.reader.firstLineIndent") != nil
+            ? ud.bool(forKey: "fanqieshell.reader.firstLineIndent") : true
         showParagraphComments = ud.object(forKey: "fanqieshell.reader.showComments") != nil
             ? ud.bool(forKey: "fanqieshell.reader.showComments") : true
         keepScreenAwake = ud.object(forKey: "fanqieshell.reader.keepAwake") != nil
@@ -182,8 +206,6 @@ final class BookshelfStore: ObservableObject {
         items.removeAll { $0.bookId == bookId }
         save()
     }
-
-    // MARK: - Backup & Restore
 
     func makeBackupFileURL() -> URL? {
         let backup = BookshelfBackup(version: 2, exportedAt: Date().timeIntervalSince1970, items: items)

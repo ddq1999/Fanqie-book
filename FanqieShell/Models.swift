@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 // MARK: - Flexible JSON Helpers
 
@@ -146,12 +147,17 @@ struct ChapterSummary: Identifiable, Decodable, Hashable {
     }
 }
 
-struct ChapterBlock: Identifiable, Codable, Hashable {
+struct ChapterBlock: Codable, Hashable {
     let type: String
     let content: String
-    let paraIndex: Int
+    let paraIndex: Int?
 
-    var id: Int { paraIndex }
+    var isImage: Bool {
+        let t = type.lowercased()
+        if t == "image" || t == "img" { return true }
+        let c = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        return c.hasPrefix("/api/proxy/image?")
+    }
 
     enum CodingKeys: String, CodingKey {
         case type, content
@@ -162,7 +168,7 @@ struct ChapterBlock: Identifiable, Codable, Hashable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         type = (try? c.decode(String.self, forKey: .type)) ?? "text"
         content = (try? c.decode(String.self, forKey: .content)) ?? ""
-        paraIndex = (try? c.decode(Int.self, forKey: .paraIndex)) ?? 0
+        paraIndex = try? c.decodeIfPresent(Int.self, forKey: .paraIndex)
     }
 }
 
@@ -274,7 +280,7 @@ struct CommentPageResponse: Decodable {
     }
 }
 
-// MARK: - Bookshelf Storage Models (backward compatible with v1.x)
+// MARK: - Bookshelf Storage Models
 
 struct BookItem: Identifiable, Codable, Equatable {
     var bookId: String
@@ -337,25 +343,65 @@ struct ReaderLaunchContext: Identifiable, Equatable {
     let itemId: String?
 }
 
-// MARK: - Shared Formatting & Theme
+// MARK: - Reader Font Options & Theme
+
+enum ReaderFontOption: String, CaseIterable, Identifiable {
+    case pingFang = "pingfang"
+    case songti = "songti"
+    case kaiti = "kaiti"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .pingFang: return "默认黑体"
+        case .songti: return "雅致宋体"
+        case .kaiti: return "清润楷体"
+        }
+    }
+
+    func uiFont(size: CGFloat, weight: UIFont.Weight = .regular) -> UIFont {
+        switch self {
+        case .pingFang:
+            return UIFont(name: weight == .bold ? "PingFangSC-Semibold" : "PingFangSC-Regular", size: size)
+                ?? UIFont.systemFont(ofSize: size, weight: weight)
+        case .songti:
+            return UIFont(name: weight == .bold ? "STSongti-SC-Bold" : "STSongti-SC-Regular", size: size)
+                ?? UIFont.systemFont(ofSize: size, weight: weight)
+        case .kaiti:
+            return UIFont(name: weight == .bold ? "STKaitiSC-Bold" : "STKaitiSC-Regular", size: size)
+                ?? UIFont.systemFont(ofSize: size, weight: weight)
+        }
+    }
+}
 
 enum ReaderTheme {
-    static let lightBg = Color(red: 250 / 255, green: 246 / 255, blue: 238 / 255)
-    static let lightText = Color(red: 38 / 255, green: 33 / 255, blue: 27 / 255)
-    static let lightMuted = Color(red: 138 / 255, green: 127 / 255, blue: 114 / 255)
+    // Tuned close to official Fanqie Novel reading paper
+    static let lightBg = Color(red: 248 / 255, green: 244 / 255, blue: 235 / 255)
+    static let lightText = Color(red: 36 / 255, green: 32 / 255, blue: 28 / 255)
+    static let lightTextUI = UIColor(red: 36 / 255, green: 32 / 255, blue: 28 / 255, alpha: 1)
+    static let lightMuted = Color(red: 142 / 255, green: 132 / 255, blue: 120 / 255)
+    static let lightMutedUI = UIColor(red: 130 / 255, green: 120 / 255, blue: 108 / 255, alpha: 1)
     static let lightSurface = Color(red: 241 / 255, green: 235 / 255, blue: 224 / 255)
+    static let lightBubbleUI = UIColor(red: 226 / 255, green: 219 / 255, blue: 207 / 255, alpha: 1)
 
-    static let darkBg = Color(red: 17 / 255, green: 18 / 255, blue: 20 / 255)
-    static let darkText = Color(red: 207 / 255, green: 202 / 255, blue: 194 / 255)
-    static let darkMuted = Color(red: 120 / 255, green: 115 / 255, blue: 107 / 255)
-    static let darkSurface = Color(red: 28 / 255, green: 29 / 255, blue: 33 / 255)
+    static let darkBg = Color(red: 18 / 255, green: 18 / 255, blue: 20 / 255)
+    static let darkText = Color(red: 205 / 255, green: 200 / 255, blue: 192 / 255)
+    static let darkTextUI = UIColor(red: 205 / 255, green: 200 / 255, blue: 192 / 255, alpha: 1)
+    static let darkMuted = Color(red: 122 / 255, green: 118 / 255, blue: 112 / 255)
+    static let darkMutedUI = UIColor(red: 135 / 255, green: 130 / 255, blue: 124 / 255, alpha: 1)
+    static let darkSurface = Color(red: 26 / 255, green: 27 / 255, blue: 30 / 255)
+    static let darkBubbleUI = UIColor(red: 44 / 255, green: 45 / 255, blue: 49 / 255, alpha: 1)
 
     static let accent = Color(red: 240 / 255, green: 112 / 255, blue: 48 / 255)
 
     static func bg(_ isDark: Bool) -> Color { isDark ? darkBg : lightBg }
     static func text(_ isDark: Bool) -> Color { isDark ? darkText : lightText }
+    static func textUI(_ isDark: Bool) -> UIColor { isDark ? darkTextUI : lightTextUI }
     static func muted(_ isDark: Bool) -> Color { isDark ? darkMuted : lightMuted }
+    static func mutedUI(_ isDark: Bool) -> UIColor { isDark ? darkMutedUI : lightMutedUI }
     static func surface(_ isDark: Bool) -> Color { isDark ? darkSurface : lightSurface }
+    static func bubbleUI(_ isDark: Bool) -> UIColor { isDark ? darkBubbleUI : lightBubbleUI }
 
     static func formatCount(_ count: Int) -> String {
         if count >= 10000 {
