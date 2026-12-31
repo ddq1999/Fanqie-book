@@ -1,0 +1,24 @@
+name: FanqieShell
+options:
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  FanqieShell:
+    type: application
+    platform: iOS
+    sources: [FanqieShell]
+    info:
+      path: FanqieShell/Info.plist
+      properties:
+        CFBundleDisplayName: 番茄阅读
+        UILaunchStoryboardName: ""
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.fanqieshell
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
