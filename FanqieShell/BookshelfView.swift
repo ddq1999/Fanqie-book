@@ -18,9 +18,9 @@ struct BookshelfView: View {
     @AppStorage("fanqieshell.shelf.gridMode") private var isGridMode: Bool = true
 
     private let gridColumns = [
-        GridItem(.flexible(), spacing: 14),
-        GridItem(.flexible(), spacing: 14),
-        GridItem(.flexible(), spacing: 14)
+        GridItem(.flexible(), spacing: 18),
+        GridItem(.flexible(), spacing: 18),
+        GridItem(.flexible(), spacing: 18)
     ]
 
     private var filteredShelf: [BookItem] { filter(store.shelfBooks) }
@@ -121,7 +121,7 @@ struct BookshelfView: View {
                         .background(Color(uiColor: .secondarySystemGroupedBackground))
                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 } else {
-                    LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 18) {
+                    LazyVGrid(columns: gridColumns, alignment: .center, spacing: 20) {
                         ForEach(activeList) { book in
                             gridCard(book)
                         }
@@ -231,7 +231,9 @@ struct BookshelfView: View {
                     Text(book.author).font(.caption2).foregroundColor(.secondary).lineLimit(1)
                 }
             }
+            .frame(maxWidth: 100)
         }
+        .frame(maxWidth: .infinity, alignment: .top)
         .buttonStyle(.plain)
         .contextMenu { bookContextMenu(book) }
     }
