@@ -43,7 +43,6 @@ struct ReaderView: View {
     @State private var inFlightStatsIds: Set<String> = []
     @State private var edgeDragX: CGFloat = 0
     @State private var isEdgeDismissing = false
-    @State private var edgeDidTriggerHaptic = false
 
     private var activeChapter: ChapterContent? {
         chapters.first(where: { $0.content.itemId == activeItemId })?.content ?? chapters.first?.content
@@ -137,12 +136,6 @@ struct ReaderView: View {
                                 let dy = value.translation.height
                                 guard dx > 0 && (edgeDragX > 0 || dx > abs(dy) * 1.1) else { return }
                                 edgeDragX = dx
-                                if dx >= 90 && !edgeDidTriggerHaptic {
-                                    edgeDidTriggerHaptic = true
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                } else if dx < 90 && edgeDidTriggerHaptic {
-                                    edgeDidTriggerHaptic = false
-                                }
                             }
                             .onEnded { value in
                                 guard !isEdgeDismissing else { return }
@@ -157,7 +150,6 @@ struct ReaderView: View {
                                         dismiss()
                                     }
                                 } else {
-                                    edgeDidTriggerHaptic = false
                                     withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
                                         edgeDragX = 0
                                     }
