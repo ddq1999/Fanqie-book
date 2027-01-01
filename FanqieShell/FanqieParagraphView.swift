@@ -4,7 +4,7 @@ import UIKit
 /// Native Fanqie-style paragraph renderer matching reference screenshot:
 /// - True justified Chinese alignment + exact 2-char first-line indent
 /// - Inline trailing OUTLINED comment pill (`message` outline icon + number inside thin rounded capsule)
-/// - Flows naturally right after sentence-ending punctuation; zero character overlap ever
+/// - Adapts cleanly across all 4 paper themes (暖白 / 羊皮纸 / 护眼绿 / 暗夜)
 /// - Tap pill to open ParagraphCommentsSheet; tap body to toggle reader chrome
 struct FanqieParagraphView: UIViewRepresentable {
     let text: String
@@ -12,7 +12,7 @@ struct FanqieParagraphView: UIViewRepresentable {
     let fontSize: CGFloat
     let lineSpacing: CGFloat
     let firstLineIndent: Bool
-    let isDark: Bool
+    let paperTheme: ReaderPaperTheme
     let commentCount: Int
     let showCommentBubble: Bool
     let onTapComment: () -> Void
@@ -56,14 +56,15 @@ struct FanqieParagraphView: UIViewRepresentable {
     }
 
     private var renderKey: String {
-        "\(text.hashValue)|\(fontOption.rawValue)|\(fontSize)|\(lineSpacing)|\(firstLineIndent)|\(isDark)|\(showCommentBubble ? commentCount : 0)"
+        "\(text.hashValue)|\(fontOption.rawValue)|\(fontSize)|\(lineSpacing)|\(firstLineIndent)|\(paperTheme.rawValue)|\(showCommentBubble ? commentCount : 0)"
     }
 
     private func applyContent(to tv: UITextView, coordinator: Coordinator) {
         coordinator.lastRenderKey = renderKey
 
         let font = fontOption.uiFont(size: fontSize, weight: .regular)
-        let textColor = ReaderTheme.textUI(isDark)
+        let textColor = paperTheme.textUI
+        let isDark = paperTheme.isDark
 
         let style = NSMutableParagraphStyle()
         style.alignment = .justified
@@ -87,15 +88,14 @@ struct FanqieParagraphView: UIViewRepresentable {
                 text: countStr,
                 borderColor: isDark
                     ? UIColor.white.withAlphaComponent(0.20)
-                    : UIColor.black.withAlphaComponent(0.18),
+                    : paperTheme.mutedUI.withAlphaComponent(0.36),
                 fillColor: isDark
                     ? UIColor.white.withAlphaComponent(0.03)
-                    : UIColor.black.withAlphaComponent(0.02),
+                    : UIColor.black.withAlphaComponent(0.025),
                 fgColor: isDark
                     ? UIColor(white: 0.62, alpha: 1.0)
-                    : UIColor(white: 0.44, alpha: 1.0)
+                    : paperTheme.mutedUI
             )
-            // Breathing gap between final punctuation and the outlined bubble (matches screenshot)
             let spacer = NSAttributedString(
                 string: "\u{2003}\u{200A}",
                 attributes: [.font: UIFont.systemFont(ofSize: max(10, fontSize * 0.55)), .paragraphStyle: style]

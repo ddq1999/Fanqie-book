@@ -2,24 +2,30 @@ import SwiftUI
 
 struct CoverImageView: View {
     let rawURL: String
+    var sourceKind: BookSourceKind? = nil
+
     var body: some View {
         ZStack {
             Color.secondary.opacity(0.14)
-            if let url = BookSourceClient.shared.resolveImageURL(rawURL) {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image.resizable().scaledToFill()
-                    default:
+            if let url = BookSourceClient.shared.resolveImageURL(rawURL, sourceKind: sourceKind) {
+                CachedImageView(
+                    url: url,
+                    contentMode: .fill,
+                    placeholder: {
                         Image(systemName: "book.closed")
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.secondary.opacity(0.7))
+                    },
+                    failure: {
+                        Image(systemName: "book.closed")
+                            .foregroundColor(.secondary.opacity(0.7))
                     }
-                }
+                )
             } else {
                 Image(systemName: "book.closed")
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.secondary.opacity(0.7))
             }
         }
+        .clipped()
     }
 }
 
@@ -32,14 +38,38 @@ struct DiscoverView: View {
     @State private var categories: [String] = []
     @State private var selectedCategory = "全部"
     @State private var hotWords: [HomeHotWord] = []
+
+    // Search pagination state
     @State private var searchResults: [BookSummary] = []
+    @State private var searchHasMore = false
+    @State private var searchOffset = 0
     @State private var isSearching = false
+    @State private var isLoadingMoreSearch = false
     @State private var isLoadingHome = false
     @State private var errorMsg: String?
 
+    // Qimao ranking controls
+    @State private var qimaoIsGirl = "0"
+    @State private var qimaoRankType = "1"
+
+    private let qimaoRankOptions: [(id: String, title: String)] = [
+        ("1", "大热榜"),
+        ("2", "新书榜"),
+        ("3", "完结榜"),
+        ("4", "收藏榜"),
+        ("6", "更新榜"),
+    ]
+
+    private var isQimaoActive: Bool {
+        store.activeSource.kind == .qimaoNative
+    }
+
+    private var trimmedQuery: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private var displayedBooks: [BookSummary] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !q.isEmpty { return searchResults }
+        if !trimmedQuery.isEmpty { return searchResults }
         if selectedCategory == "全部" { return homeBooks }
         return homeBooks.filter { $0.category == selectedCategory }
     }
@@ -48,25 +78,41 @@ struct DiscoverView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !categories.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                ForEach(["全部"] + categories, id: \.self) { cat in
-                                    Button {
-                                        selectedCategory = cat
-                                    } label: {
-                                        Text(cat)
-                                            .font(.caption.weight(.semibold))
-                                            .padding(.horizontal, 12)
-                                            .padding(.vertical, 6)
-                                            .background(selectedCategory == cat ? ReaderTheme.accent : Color.secondary.opacity(0.14))
-                                            .foregroundColor(selectedCategory == cat ? .white : .primary)
-                                            .clipShape(Capsule())
+                    if trimmedQuery.isEmpty {
+                        // Search history + hot words bar
+                        if !store.searchHistory.isEmpty {
+                            searchHistoryBar
+                        }
+                        if !hotWords.isEmpty {
+                            hotWordsBar
+                        }
+
+                        // Qimao ranking filter bar (male/female + rank type)
+                        if isQimaoActive {
+                            qimaoRankingControls
+                        }
+
+                        // Category filter pills
+                        if !categories.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(["全部"] + categories, id: \.self) { cat in
+                                        Button {
+                                            selectedCategory = cat
+                                        } label: {
+                                            Text(cat)
+                                                .font(.caption.weight(.semibold))
+                                                .padding(.horizontal, 12)
+                                                .padding(.vertical, 6)
+                                                .background(selectedCategory == cat ? ReaderTheme.accent : Color.secondary.opacity(0.14))
+                                                .foregroundColor(selectedCategory == cat ? .white : .primary)
+                                                .clipShape(Capsule())
+                                        }
+                                        .buttonStyle(.plain)
                                     }
-                                    .buttonStyle(.plain)
                                 }
+                                .padding(.horizontal, 16)
                             }
-                            .padding(.horizontal, 16)
                         }
                     }
 
@@ -74,7 +120,7 @@ struct DiscoverView: View {
                         ProgressView("加载书城中…")
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 48)
-                    } else if isSearching {
+                    } else if isSearching && searchResults.isEmpty {
                         ProgressView("搜索中…")
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 48)
@@ -84,10 +130,10 @@ struct DiscoverView: View {
                             HStack(spacing: 10) {
                                 Button("重试") {
                                     Task {
-                                        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                        if trimmedQuery.isEmpty {
                                             await loadHome()
                                         } else {
-                                            await runSearch()
+                                            await runSearch(reset: true)
                                         }
                                     }
                                 }
@@ -111,7 +157,7 @@ struct DiscoverView: View {
                                     BookDetailView(book: book, store: store, onOpenReader: onOpenReader)
                                 } label: {
                                     HStack(alignment: .top, spacing: 12) {
-                                        CoverImageView(rawURL: book.coverURL)
+                                        CoverImageView(rawURL: book.coverURL, sourceKind: book.sourceKind)
                                             .frame(width: 64, height: 86)
                                             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
 
@@ -152,6 +198,33 @@ struct DiscoverView: View {
                                 }
                                 .buttonStyle(.plain)
                             }
+
+                            // Pagination footer for search results
+                            if !trimmedQuery.isEmpty && searchHasMore {
+                                Button {
+                                    Task { await runSearch(reset: false) }
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        if isLoadingMoreSearch {
+                                            ProgressView().scaleEffect(0.8)
+                                        }
+                                        Text(isLoadingMoreSearch ? "正在加载更多…" : "加载更多搜索结果")
+                                            .font(.footnote.weight(.medium))
+                                    }
+                                    .foregroundColor(ReaderTheme.accent)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .background(Color(uiColor: .secondarySystemGroupedBackground))
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(isLoadingMoreSearch)
+                                .onAppear {
+                                    if !isLoadingMoreSearch {
+                                        Task { await runSearch(reset: false) }
+                                    }
+                                }
+                            }
                         }
                         .padding(.horizontal, 16)
                     }
@@ -160,20 +233,22 @@ struct DiscoverView: View {
             }
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("书城")
-            .searchable(text: $query, prompt: "搜索书名 / 作者 / 书籍 ID")
+            .searchable(text: $query, prompt: isQimaoActive ? "搜索书名 / 作者 / 七猫书号或链接" : "搜索书名 / 作者 / 书籍 ID")
             .onSubmit(of: .search) {
-                Task { await runSearch() }
+                Task { await runSearch(reset: true) }
             }
             .onChange(of: query) { value in
                 if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     searchResults = []
+                    searchHasMore = false
+                    searchOffset = 0
                 }
             }
             .refreshable {
-                if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if trimmedQuery.isEmpty {
                     await loadHome()
                 } else {
-                    await runSearch()
+                    await runSearch(reset: true)
                 }
             }
             .toolbar {
@@ -195,7 +270,7 @@ struct DiscoverView: View {
                     } label: {
                         HStack(spacing: 4) {
                             Circle()
-                                .fill(store.activeSource.kind == .qimaoNative ? Color.purple : ReaderTheme.accent)
+                                .fill(isQimaoActive ? Color.purple : ReaderTheme.accent)
                                 .frame(width: 6, height: 6)
                             Text(store.activeSource.kind.badgeText)
                                 .font(.caption.weight(.semibold))
@@ -229,22 +304,172 @@ struct DiscoverView: View {
             categories = []
             hotWords = []
             searchResults = []
+            searchHasMore = false
+            searchOffset = 0
             selectedCategory = "全部"
             Task {
-                if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if trimmedQuery.isEmpty {
                     await loadHome()
                 } else {
-                    await runSearch()
+                    await runSearch(reset: true)
                 }
             }
         }
     }
 
+    // MARK: - Search History / Hot Words / Qimao Ranking Bars
+
+    private var searchHistoryBar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("最近搜索")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.secondary)
+                Spacer()
+                Button("清空") {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        store.clearSearchHistory()
+                    }
+                }
+                .font(.caption2)
+                .foregroundColor(.secondary)
+            }
+            .padding(.horizontal, 16)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(store.searchHistory, id: \.self) { term in
+                        Button {
+                            query = term
+                            Task { await runSearch(reset: true) }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "clock.arrow.circlepath")
+                                    .font(.system(size: 10))
+                                    .foregroundColor(.secondary)
+                                Text(term)
+                                    .font(.caption)
+                                    .foregroundColor(.primary)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color(uiColor: .secondarySystemGroupedBackground))
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                store.removeSearchQuery(term)
+                            } label: {
+                                Label("删除该记录", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+        }
+    }
+
+    private var hotWordsBar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("大家都在搜")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.secondary)
+                .padding(.horizontal, 16)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(hotWords.prefix(12)) { hw in
+                        Button {
+                            query = hw.title
+                            Task { await runSearch(reset: true) }
+                        } label: {
+                            HStack(spacing: 4) {
+                                if hw.isHot {
+                                    Image(systemName: "flame.fill")
+                                        .font(.system(size: 10))
+                                        .foregroundColor(ReaderTheme.accent)
+                                }
+                                Text(hw.title)
+                                    .font(.caption)
+                                    .foregroundColor(.primary)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(hw.isHot ? ReaderTheme.accent.opacity(0.12) : Color(uiColor: .secondarySystemGroupedBackground))
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+        }
+    }
+
+    private var qimaoRankingControls: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                ForEach([("0", "男频"), ("1", "女频")], id: \.0) { item in
+                    Button {
+                        guard qimaoIsGirl != item.0 else { return }
+                        qimaoIsGirl = item.0
+                        selectedCategory = "全部"
+                        Task { await loadHome() }
+                    } label: {
+                        Text(item.1)
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7)
+                            .background(qimaoIsGirl == item.0 ? Color.purple : Color(uiColor: .secondarySystemGroupedBackground))
+                            .foregroundColor(qimaoIsGirl == item.0 ? .white : .primary)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(qimaoRankOptions, id: \.id) { opt in
+                        Button {
+                            guard qimaoRankType != opt.id else { return }
+                            qimaoRankType = opt.id
+                            selectedCategory = "全部"
+                            Task { await loadHome() }
+                        } label: {
+                            Text(opt.title)
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(qimaoRankType == opt.id ? Color.purple.opacity(0.18) : Color(uiColor: .secondarySystemGroupedBackground))
+                                .foregroundColor(qimaoRankType == opt.id ? .purple : .primary)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+        }
+    }
+
+    // MARK: - Networking
+
     private func loadHome() async {
         isLoadingHome = true
         errorMsg = nil
         do {
-            let res = try await BookSourceClient.shared.fetchHome()
+            let res: HomeResponse
+            if isQimaoActive {
+                res = try await BookSourceClient.shared.fetchQimaoRanking(isGirl: qimaoIsGirl, rankType: qimaoRankType)
+            } else {
+                res = try await BookSourceClient.shared.fetchHome()
+            }
             homeBooks = res.books
             categories = res.categories
             hotWords = res.hotWords
@@ -254,19 +479,46 @@ struct DiscoverView: View {
         isLoadingHome = false
     }
 
-    private func runSearch() async {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func runSearch(reset: Bool) async {
+        let q = trimmedQuery
         guard !q.isEmpty else { return }
-        isSearching = true
-        errorMsg = nil
-        do {
-            let res = try await BookSourceClient.shared.search(query: q)
-            searchResults = res.items
-            if res.items.isEmpty { errorMsg = "未找到相关书籍" }
-        } catch {
-            errorMsg = "搜索失败，请稍后重试"
+        if reset {
+            store.recordSearchQuery(q)
+            isSearching = true
+            errorMsg = nil
+            searchOffset = 0
+            searchHasMore = false
+        } else {
+            guard !isLoadingMoreSearch, searchHasMore else { return }
+            isLoadingMoreSearch = true
         }
-        isSearching = false
+
+        do {
+            let offsetToUse = reset ? 0 : searchOffset
+            let res = try await BookSourceClient.shared.search(query: q, offset: offsetToUse)
+            if reset {
+                searchResults = res.items
+                searchOffset = res.items.count
+                searchHasMore = res.hasMore && !res.items.isEmpty
+                if res.items.isEmpty { errorMsg = "未找到相关书籍" }
+            } else {
+                let existingIds = Set(searchResults.map(\.id))
+                let fresh = res.items.filter { !existingIds.contains($0.id) }
+                searchResults.append(contentsOf: fresh)
+                searchOffset += max(res.items.count, 10)
+                searchHasMore = res.hasMore && !fresh.isEmpty
+            }
+        } catch {
+            if reset {
+                errorMsg = "搜索失败，请稍后重试"
+            }
+        }
+
+        if reset {
+            isSearching = false
+        } else {
+            isLoadingMoreSearch = false
+        }
     }
 }
 
@@ -281,6 +533,9 @@ struct BookDetailView: View {
     @State private var reversed = false
     @State private var selectedPage = 0
     @State private var showAllCatalog = false
+    @State private var isRefreshingQimao = false
+    @State private var isExportingTXT = false
+    @State private var shareItem: ShareSheetItem?
     private let pageSize = 100
 
     private var info: BookSummary { detail ?? book }
@@ -316,7 +571,7 @@ struct BookDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 HStack(alignment: .top, spacing: 14) {
-                    CoverImageView(rawURL: info.coverURL)
+                    CoverImageView(rawURL: info.coverURL, sourceKind: info.sourceKind)
                         .frame(width: 96, height: 128)
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .shadow(color: .black.opacity(0.14), radius: 6, y: 2)
@@ -355,9 +610,9 @@ struct BookDetailView: View {
                     }
                 }
 
-                // Action buttons
-                let inShelf = store.isInShelf(info.bookId)
-                let saved = store.book(for: info.bookId)
+                // Primary action buttons
+                let inShelf = store.isInShelf(info.bookId, sourceKind: info.sourceKind)
+                let saved = store.book(for: info.bookId, sourceKind: info.sourceKind)
                 HStack(spacing: 12) {
                     Button {
                         store.addOrToggleShelf(from: info)
@@ -396,6 +651,53 @@ struct BookDetailView: View {
                     .buttonStyle(.plain)
                 }
 
+                // Qimao-only utilities: refresh serialized cache & export full TXT
+                if info.sourceKind == .qimaoNative {
+                    HStack(spacing: 10) {
+                        Button {
+                            Task { await refreshQimaoBook() }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if isRefreshingQimao {
+                                    ProgressView().scaleEffect(0.75)
+                                } else {
+                                    Image(systemName: "arrow.clockwise")
+                                }
+                                Text(isRefreshingQimao ? "更新缓存中…" : "更新连载缓存")
+                            }
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background(Color(uiColor: .secondarySystemGroupedBackground))
+                            .foregroundColor(.primary)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isRefreshingQimao)
+
+                        Button {
+                            Task { await exportQimaoTXT() }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if isExportingTXT {
+                                    ProgressView().scaleEffect(0.75)
+                                } else {
+                                    Image(systemName: "doc.text")
+                                }
+                                Text(isExportingTXT ? "正在打包 TXT…" : "导出整本 TXT")
+                            }
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background(Color(uiColor: .secondarySystemGroupedBackground))
+                            .foregroundColor(.purple)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isExportingTXT)
+                    }
+                }
+
                 if !info.abstract.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("简介").font(.subheadline.weight(.semibold))
@@ -406,7 +708,6 @@ struct BookDetailView: View {
                     }
                 }
 
-                // Reviews preview
                 if !reviews.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("热门书评").font(.subheadline.weight(.semibold))
@@ -429,7 +730,6 @@ struct BookDetailView: View {
                     }
                 }
 
-                // Chapter list (full catalog with 100-chapter range tabs + searchable full-list sheet)
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 14) {
                         Text("目录（\(chapters.count > 0 ? chapters.count : info.chapterCount) 章）")
@@ -549,7 +849,7 @@ struct BookDetailView: View {
             if let d = await dTask { detail = d }
             if let c = await cTask {
                 chapters = c
-                if let savedItemId = store.book(for: book.bookId)?.itemId,
+                if let savedItemId = store.book(for: book.bookId, sourceKind: book.sourceKind)?.itemId,
                    let idx = c.firstIndex(where: { $0.itemId == savedItemId }) {
                     selectedPage = idx / pageSize
                 }
@@ -560,7 +860,7 @@ struct BookDetailView: View {
             DetailCatalogSheet(
                 bookName: info.bookName,
                 chapters: chapters,
-                currentItemId: store.book(for: info.bookId)?.itemId ?? "",
+                currentItemId: store.book(for: info.bookId, sourceKind: info.sourceKind)?.itemId ?? "",
                 isDark: store.isDarkMode
             ) { ch in
                 showAllCatalog = false
@@ -574,6 +874,38 @@ struct BookDetailView: View {
                     sourceKind: info.sourceKind
                 ))
             }
+        }
+        .sheet(item: $shareItem) { item in
+            ActivityShareView(url: item.url)
+        }
+    }
+
+    private func refreshQimaoBook() async {
+        isRefreshingQimao = true
+        defer { isRefreshingQimao = false }
+        do {
+            let count = try await QimaoEngine.shared.refreshBookCache(bookId: info.bookId)
+            if let freshChapters = try? await BookSourceClient.shared.fetchChapters(bookId: info.bookId, sourceKind: .qimaoNative) {
+                chapters = freshChapters
+            }
+            store.showToast("已更新最新缓存（共 \(count) 章）")
+        } catch {
+            store.showToast("更新失败，请检查网络")
+        }
+    }
+
+    private func exportQimaoTXT() async {
+        isExportingTXT = true
+        defer { isExportingTXT = false }
+        do {
+            let fileURL = try await QimaoEngine.shared.exportBookAsTXT(
+                bookId: info.bookId,
+                fallbackName: info.bookName,
+                fallbackAuthor: info.author
+            )
+            shareItem = ShareSheetItem(url: fileURL)
+        } catch {
+            store.showToast("导出失败：\(error.localizedDescription)")
         }
     }
 }

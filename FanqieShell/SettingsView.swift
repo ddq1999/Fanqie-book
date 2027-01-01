@@ -15,32 +15,80 @@ struct SettingsView: View {
         }
     }
 
+    private var formattedFontSize: String {
+        let v = store.fontSize
+        return v == v.rounded() ? "\(Int(v)) pt" : String(format: "%.1f pt", v)
+    }
+
     var body: some View {
         NavigationStack {
             Form {
-                Section("外观") {
+                Section("外观与纸张") {
                     Toggle(isOn: $store.isDarkMode) {
                         Label(store.isDarkMode ? "夜晚模式" : "白天模式", systemImage: store.isDarkMode ? "moon.fill" : "sun.max.fill")
                     }
+
+                    HStack(spacing: 10) {
+                        ForEach(ReaderPaperTheme.allCases) { opt in
+                            let selected = store.paperTheme == opt
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    store.paperTheme = opt
+                                }
+                            } label: {
+                                VStack(spacing: 4) {
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(opt.bg)
+                                        .frame(height: 28)
+                                        .overlay(
+                                            Text("Aa")
+                                                .font(.caption2.weight(.bold))
+                                                .foregroundColor(opt.text)
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .stroke(selected ? ReaderTheme.accent : Color.secondary.opacity(0.28), lineWidth: selected ? 2 : 0.8)
+                                        )
+                                    Text(opt.title)
+                                        .font(.caption2.weight(selected ? .semibold : .regular))
+                                        .foregroundColor(selected ? ReaderTheme.accent : .primary)
+                                }
+                                .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 3)
                 }
 
-                Section("阅读排版") {
+                Section("阅读排版与交互") {
                     HStack {
                         Text("字号")
                         Spacer()
-                        Text("\(Int(store.fontSize)) pt").foregroundColor(.secondary)
+                        Text(formattedFontSize).foregroundColor(.secondary).monospacedDigit()
                     }
-                    Slider(value: $store.fontSize, in: 14...28, step: 1)
+                    Slider(value: $store.fontSize, in: 14...28, step: 0.5)
                         .tint(ReaderTheme.accent)
 
                     HStack {
                         Text("行距")
                         Spacer()
-                        Text("\(Int(store.lineSpacing)) pt").foregroundColor(.secondary)
+                        Text("\(Int(store.lineSpacing)) pt").foregroundColor(.secondary).monospacedDigit()
                     }
                     Slider(value: $store.lineSpacing, in: 4...20, step: 1)
                         .tint(ReaderTheme.accent)
 
+                    Picker("返回动画", selection: Binding(
+                        get: { store.readerCloseStyle },
+                        set: { store.readerCloseStyle = $0 }
+                    )) {
+                        ForEach(ReaderCloseStyle.allCases) { style in
+                            Text(style.title).tag(style)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    Toggle("显示底部时间与电量", isOn: $store.showReaderStatusBar)
                     Toggle("默认显示段评气泡", isOn: $store.showParagraphComments)
                     Toggle("阅读时保持屏幕常亮", isOn: $store.keepScreenAwake)
                 }
@@ -110,16 +158,16 @@ struct SettingsView: View {
 
                 Section("缓存与数据") {
                     HStack {
-                        Text("离线章节缓存")
+                        Text("离线章节与封面缓存")
                         Spacer()
                         Text(cacheText).foregroundColor(.secondary).font(.caption)
                     }
                     Button(role: .destructive) {
                         BookSourceClient.shared.clearCache()
                         cacheText = BookSourceClient.shared.cacheSizeText()
-                        store.showToast("已清空章节缓存")
+                        store.showToast("已清空章节与图片缓存")
                     } label: {
-                        Text("清除缓存")
+                        Text("清除全部缓存")
                     }
                     Button("导入旧版书架备份 (.json)") {
                         showImporter = true
@@ -130,7 +178,7 @@ struct SettingsView: View {
                     HStack {
                         Text("版本")
                         Spacer()
-                        Text("\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.14") (Build \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "19"))").foregroundColor(.secondary)
+                        Text("\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.15") (Build \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "20"))").foregroundColor(.secondary)
                     }
                 }
             }

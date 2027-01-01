@@ -1,13 +1,10 @@
 import SwiftUI
 import UIKit
 
-/// Ultra-smooth 120fps ProMotion Apple iBooks / MOGOpenBookSegue 3D hardcover book-closing transition.
-/// Performance rules that guarantee locked 60/120fps:
-/// 1. Captures ONE static GPU snapshot of the reader on `.began` -> ZERO SwiftUI diff/relayout during drag!
-/// 2. Pre-lays out `frontCoverPivot` at fixed `closedSize` ONCE with a fixed `shadowPath` -> ZERO
-///    `.frame`/`.bounds`/`UIBezierPath`/gradient reallocations during drag!
-/// 3. Mutates ONLY `CATransform3D`, `layer.position`, and `alpha` on GPU Render Server layers.
-/// 4. Cancels all in-flight animations on `.began` so rapid re-swipes NEVER freeze or stall.
+/// Hardware-accelerated 120fps reader host supporting two user-selectable close animations:
+/// 1. `.book3D`: Apple iBooks / MOGOpenBookSegue 3D hardcover book close (zero snapshot squishing,
+///    continuous uniform scale across the -90° inside->cover flip, flies onto exact shelf slot).
+/// 2. `.simpleSlide`: Minimalist 120fps iOS interactive right-slide dismiss.
 struct BookCoverReaderHost: UIViewControllerRepresentable {
     let launch: ReaderLaunchContext
     @ObservedObject var store: BookshelfStore
@@ -18,7 +15,7 @@ struct BookCoverReaderHost: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: BookCoverContainerViewController, context: Context) {
-        uiViewController.updateTheme(isDark: store.isDarkMode)
+        uiViewController.updatePreferences(isDark: store.isDarkMode, closeStyle: store.readerCloseStyle)
     }
 }
 
@@ -29,13 +26,18 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
 
     private let scrimView = UIView()
 
-    // Reader stage (uses live hostingController when idle; flat GPU snapshot while dragging)
+    // 3D book page stage (uniform scale + clipped true-aspect snapshot -> ZERO vertical squishing!)
     private let readerShadowWrapper = UIView()
     private let pageStackEdgeView = UIView()
+    private let readerClipView = UIView()
     private var readerSnapshotView: UIView?
     private let pageDimOverlay = UIView()
 
-    // Front hardcover hinged on LEFT spine (0, 0.5), FIXED bounds = closedSize
+    // Simple-slide full-screen snapshot stage
+    private let slideWrapper = UIView()
+    private var slideSnapshotView: UIView?
+
+    // Front hardcover hinged on LEFT spine (0, 0.5), FIXED 3:4 bounds
     private let frontCoverPivot = UIView()
     private let frontCoverFace = UIView()
     private let coverImageView = UIImageView()
@@ -51,6 +53,7 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
 
     private var hostingController: UIHostingController<ReaderView>!
     private var isDark: Bool
+    private var closeStyle: ReaderCloseStyle
     private var isDismissing = false
     private var isPanActive = false
     private var hasAppearedOnce = false
@@ -63,6 +66,7 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
         self.store = store
         self.onDismiss = onDismiss
         self.isDark = store.isDarkMode
+        self.closeStyle = store.readerCloseStyle
         super.init(nibName: nil, bundle: nil)
         view.backgroundColor = .clear
     }
@@ -87,7 +91,7 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
         scrimView.isUserInteractionEnabled = false
         view.addSubview(scrimView)
 
-        // 2. Live reader view (sits untouched when idle for 120fps scrolling)
+        // 2. Live reader view (untouched when idle -> locked 120fps reading scroll)
         let readerView = ReaderView(
             launch: launch,
             store: store,
@@ -102,7 +106,7 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
         host.didMove(toParent: self)
         self.hostingController = host
 
-        // 3. Dedicated GPU animation stage (hidden when idle -> ZERO overhead during reading!)
+        // 3. Dedicated 3D book animation stage (hidden when idle)
         readerShadowWrapper.backgroundColor = .clear
         readerShadowWrapper.layer.anchorPoint = CGPoint(x: 0.0, y: 0.5)
         readerShadowWrapper.layer.shadowColor = UIColor.black.cgColor
@@ -117,19 +121,33 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
         setupPageStackEdge()
         readerShadowWrapper.addSubview(pageStackEdgeView)
 
+        readerClipView.backgroundColor = .clear
+        readerClipView.clipsToBounds = true
+        readerClipView.layer.cornerRadius = 10
+        readerClipView.layer.cornerCurve = .continuous
+        readerShadowWrapper.addSubview(readerClipView)
+
         pageDimOverlay.backgroundColor = .black
         pageDimOverlay.alpha = 0
-        pageDimOverlay.layer.cornerRadius = 10
-        pageDimOverlay.layer.cornerCurve = .continuous
         pageDimOverlay.isUserInteractionEnabled = false
-        readerShadowWrapper.addSubview(pageDimOverlay)
+        readerClipView.addSubview(pageDimOverlay)
 
         // 4. Hardcover front cover (fixed 3:4 bounds, pre-computed shadowPath)
         setupCoverPivot()
         view.addSubview(frontCoverPivot)
         frontCoverPivot.isHidden = true
 
-        // 5. Full-height left-region pan gesture (left 45% width, top to bottom)
+        // 5. Simple-slide stage (hidden when idle)
+        slideWrapper.backgroundColor = .clear
+        slideWrapper.layer.shadowColor = UIColor.black.cgColor
+        slideWrapper.layer.shadowOffset = CGSize(width: -8, height: 0)
+        slideWrapper.layer.shadowRadius = 18
+        slideWrapper.layer.shadowOpacity = 0.28
+        slideWrapper.isUserInteractionEnabled = false
+        slideWrapper.isHidden = true
+        view.addSubview(slideWrapper)
+
+        // 6. Full-height left-region pan gesture (left 45% width, top to bottom)
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handleEdgePan(_:)))
         pan.minimumNumberOfTouches = 1
         pan.maximumNumberOfTouches = 1
@@ -148,6 +166,7 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
 
         if !isPanActive && !isDismissing {
             hostingController.view.frame = bounds
+            slideWrapper.frame = bounds
             if lastLayoutSize != bounds.size {
                 lastLayoutSize = bounds.size
                 layoutStaticBookGeometry(for: bounds.size)
@@ -177,15 +196,16 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
         }
     }
 
-    func updateTheme(isDark: Bool) {
+    func updatePreferences(isDark: Bool, closeStyle: ReaderCloseStyle) {
         self.isDark = isDark
+        self.closeStyle = closeStyle
     }
 
-    // MARK: - Fixed One-Time Geometry Setup (Zero Allocation During Drag!)
+    // MARK: - Fixed One-Time Geometry Setup
 
     private func closedBookSize(for screen: CGSize) -> CGSize {
         let w = round(min(screen.width * 0.62, 260))
-        let h = round(w / 0.72) // True ~3:4 hardcover ratio -> never crops cover art/titles
+        let h = round(w / 0.72) // True ~3:4 hardcover ratio -> never crops cover art
         return CGSize(width: w, height: min(h, round(screen.height * 0.56)))
     }
 
@@ -208,7 +228,6 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
         frontCoverPivot.layer.shadowRadius = 20
         frontCoverPivot.layer.shadowOpacity = 0.38
 
-        // Front cover face (full 3:4 artwork)
         frontCoverFace.backgroundColor = UIColor(red: 0.14, green: 0.14, blue: 0.17, alpha: 1)
         frontCoverFace.layer.cornerRadius = 10
         frontCoverFace.layer.cornerCurve = .continuous
@@ -269,7 +288,6 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
 
         frontCoverPivot.addSubview(frontCoverFace)
 
-        // Warm cream inside flyleaf (visible while angle < -90°)
         insideFlyleafFace.backgroundColor = UIColor(red: 244/255, green: 240/255, blue: 232/255, alpha: 1)
         insideFlyleafFace.layer.cornerRadius = 10
         insideFlyleafFace.layer.cornerCurve = .continuous
@@ -293,16 +311,17 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
         let closed = closedBookSize(for: screen)
         let closedRect = CGRect(origin: .zero, size: closed)
 
-        // Fixed bounds for the reader stage matching the closed 3:4 book footprint
         readerShadowWrapper.bounds = closedRect
         readerShadowWrapper.layer.shadowPath = UIBezierPath(roundedRect: closedRect, cornerRadius: 10).cgPath
         pageStackEdgeView.frame = CGRect(x: 3, y: 3, width: closed.width + 4, height: closed.height + 1)
+        readerClipView.frame = closedRect
         pageDimOverlay.frame = closedRect
 
-        // Fixed bounds for the 3D hardcover pivot (NEVER resized during drag!)
         frontCoverPivot.bounds = closedRect
         frontCoverPivot.layer.shadowPath = UIBezierPath(roundedRect: closedRect, cornerRadius: 10).cgPath
         layoutCoverSubviews(size: closed)
+
+        slideWrapper.layer.shadowPath = UIBezierPath(rect: CGRect(origin: .zero, size: screen)).cgPath
     }
 
     private func layoutCoverSubviews(size: CGSize) {
@@ -326,19 +345,17 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
     }
 
     private func preloadCoverImage() {
-        guard let url = BookSourceClient.shared.resolveImageURL(launch.coverURL) else { return }
-        let req = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 10)
-        if let cached = URLCache.shared.cachedResponse(for: req),
-           let img = UIImage(data: cached.data) {
-            applyCoverImage(img)
+        // Resolve with launch.sourceKind so Fanqie covers ALWAYS resolve even when Qimao is active!
+        guard let url = BookSourceClient.shared.resolveImageURL(launch.coverURL, sourceKind: launch.sourceKind) else { return }
+        if let cached = ImageCacheManager.shared.cachedImage(for: url) {
+            applyCoverImage(cached)
             return
         }
         coverTask = Task { [weak self] in
-            guard let (data, resp) = try? await URLSession.shared.data(for: req),
-                  let img = UIImage(data: data) else { return }
-            URLCache.shared.storeCachedResponse(CachedURLResponse(response: resp, data: data), for: req)
-            await MainActor.run {
-                self?.applyCoverImage(img)
+            if let img = await ImageCacheManager.shared.loadImage(from: url) {
+                await MainActor.run {
+                    self?.applyCoverImage(img)
+                }
             }
         }
     }
@@ -348,43 +365,62 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
         fallbackCoverView.isHidden = true
     }
 
-    // MARK: - Snapshot Management (Zero SwiftUI Relayout During 120fps Drag!)
+    // MARK: - Snapshot Stage Management (Zero Squishing, Zero SwiftUI Relayout)
 
-    private func prepareSnapshotStageIfNeeded() {
+    private func prepareStageIfNeeded() {
         let size = view.bounds.size
         if lastLayoutSize != size {
             lastLayoutSize = size
             layoutStaticBookGeometry(for: size)
         }
 
-        // Reuse existing snapshot if user grabbed again mid-animation!
+        if closeStyle == .simpleSlide {
+            if slideSnapshotView == nil {
+                hostingController.view.isHidden = false
+                if let snap = hostingController.view.snapshotView(afterScreenUpdates: false) {
+                    snap.frame = CGRect(origin: .zero, size: size)
+                    snap.isUserInteractionEnabled = false
+                    slideWrapper.addSubview(snap)
+                    slideSnapshotView = snap
+                }
+            }
+            hostingController.view.isHidden = true
+            readerShadowWrapper.isHidden = true
+            frontCoverPivot.isHidden = true
+            slideWrapper.isHidden = false
+            return
+        }
+
+        // .book3D stage: preserve EXACT screen aspect ratio inside clipped 3:4 readerClipView -> ZERO vertical squish!
         if readerSnapshotView == nil {
             hostingController.view.isHidden = false
             let closed = closedBookSize(for: size)
+            let snapH = closed.width * (max(size.height, 1) / max(size.width, 1))
             if let snap = hostingController.view.snapshotView(afterScreenUpdates: false) {
-                snap.frame = CGRect(origin: .zero, size: closed)
-                snap.contentMode = .scaleAspectFill
-                snap.clipsToBounds = true
-                snap.layer.cornerRadius = 10
-                snap.layer.cornerCurve = .continuous
+                snap.frame = CGRect(x: 0, y: (closed.height - snapH) * 0.5, width: closed.width, height: snapH)
                 snap.isUserInteractionEnabled = false
-                readerShadowWrapper.insertSubview(snap, belowSubview: pageDimOverlay)
+                readerClipView.insertSubview(snap, belowSubview: pageDimOverlay)
                 readerSnapshotView = snap
             }
         }
 
-        hostingController.view.isHidden = true
+        // Keep live hostingController softly crossfading out over the first 6% of swipe so full height transitions invisibly
+        slideWrapper.isHidden = true
         readerShadowWrapper.isHidden = false
     }
 
-    private func teardownSnapshotStage() {
+    private func teardownStage() {
         hostingController.view.isHidden = false
         hostingController.view.alpha = 1
         hostingController.view.layer.transform = CATransform3DIdentity
         readerShadowWrapper.isHidden = true
         frontCoverPivot.isHidden = true
+        slideWrapper.isHidden = true
+        slideWrapper.layer.transform = CATransform3DIdentity
         readerSnapshotView?.removeFromSuperview()
         readerSnapshotView = nil
+        slideSnapshotView?.removeFromSuperview()
+        slideSnapshotView = nil
     }
 
     private func cancelInFlightAnimations() {
@@ -394,10 +430,34 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
         pageDimOverlay.layer.removeAllAnimations()
         frontCoverPivot.layer.removeAllAnimations()
         frontCoverShadeOverlay.layer.removeAllAnimations()
+        slideWrapper.layer.removeAllAnimations()
         hostingController.view.layer.removeAllAnimations()
     }
 
-    // MARK: - Pure GPU 120fps Transform Update (ZERO Frame/Bounds/Path Changes!)
+    // MARK: - Pure GPU 120fps Transform Updates
+
+    private func applyTransition(progress rawP: CGFloat, disableImplicitActions: Bool) {
+        if closeStyle == .simpleSlide {
+            applySimpleSlide(progress: rawP, disableImplicitActions: disableImplicitActions)
+        } else {
+            applyBookClose(progress: rawP, disableImplicitActions: disableImplicitActions)
+        }
+    }
+
+    private func applySimpleSlide(progress rawP: CGFloat, disableImplicitActions: Bool) {
+        let p = min(max(rawP, 0), 1)
+        let W = max(view.bounds.width, 1)
+        if disableImplicitActions {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+        }
+        scrimView.alpha = 0.45 * (1.0 - p)
+        slideWrapper.layer.transform = CATransform3DMakeTranslation(W * p, 0, 0)
+        slideWrapper.layer.shadowOpacity = Float(0.28 * (1.0 - p))
+        if disableImplicitActions {
+            CATransaction.commit()
+        }
+    }
 
     private func applyBookClose(progress rawP: CGFloat, disableImplicitActions: Bool) {
         let p = min(max(rawP, 0), 1)
@@ -411,28 +471,35 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
             CATransaction.setDisableActions(true)
         }
 
-        // Smooth ease-out curve from full-screen open book -> centered 3:4 closed hardcover
+        // UNIFORM scale shared across reader page, inside flyleaf, AND front cover!
+        // -> 0% text squishing + 0% height jump across the -90° flip!
         let shrinkEased = 1.0 - pow(1.0 - p, 1.75)
-        let scaleXStart = W / max(closed.width, 1)
-        let scaleYStart = H / max(closed.height, 1)
-        // Uniform cover/page scale quickly settles cleanly toward true 3:4 ratio (zero ugly distortion)
-        let curScaleX = scaleXStart + (1.0 - scaleXStart) * shrinkEased
-        let curScaleY = scaleYStart + (1.0 - scaleYStart) * shrinkEased
+        let startUniformScale = W / max(closed.width, 1)
+        let bookScale = startUniformScale + (1.0 - startUniformScale) * shrinkEased
 
         let spineX = ((W - closed.width) * 0.5) * shrinkEased
         let centerY = H * (0.50 - 0.04 * shrinkEased)
 
+        // Seamless full-height crossfade for the very first 6% of drag
+        if p < 0.08 {
+            hostingController.view.isHidden = false
+            hostingController.view.alpha = max(0, 1.0 - p / 0.06)
+        } else {
+            hostingController.view.isHidden = true
+            hostingController.view.alpha = 0
+        }
+
         // 1. Background dim scrim fades to reveal real bookshelf underneath
         scrimView.alpha = 0.55 * (1.0 - 0.72 * p)
 
-        // 2. Reader page GPU transform (pure scale + position!)
+        // 2. Reader page GPU transform (100% uniform scale -> crisp un-squished text!)
         readerShadowWrapper.layer.position = CGPoint(x: spineX, y: centerY)
-        readerShadowWrapper.layer.transform = CATransform3DMakeScale(curScaleX, curScaleY, 1.0)
+        readerShadowWrapper.layer.transform = CATransform3DMakeScale(bookScale, bookScale, 1.0)
         readerShadowWrapper.alpha = 1.0
-        pageDimOverlay.alpha = 0.58 * p
+        pageDimOverlay.alpha = 0.56 * p
         pageStackEdgeView.alpha = min(1.0, max(0, (p - 0.14) / 0.30))
 
-        // 3. Hardcover front cover (pure CATransform3D rotation + scale on FIXED 3:4 bounds!)
+        // 3. Hardcover front cover (identical uniform `bookScale` on both faces -> zero pop at -90°!)
         if p > 0.006 {
             frontCoverPivot.isHidden = false
             frontCoverPivot.alpha = min(1.0, p / 0.06)
@@ -446,20 +513,12 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
             frontCoverFace.isHidden = showingInside
             insideFlyleafFace.isHidden = !showingInside
 
-            // Keep front cover art un-stretched once it flips into view (gentle 1.26 -> 1.0 uniform settle)
             let normFromFlat = min(1.0, abs(angle) / (CGFloat.pi / 2.0))
             frontCoverShadeOverlay.alpha = showingInside ? 0 : (0.32 * normFromFlat)
 
             var t = CATransform3DIdentity
             t.m34 = -1.0 / 950.0
-            if showingInside {
-                // Inside cream flyleaf matches the reader spine height cleanly
-                t = CATransform3DScale(t, curScaleX, curScaleY, 1.0)
-            } else {
-                // Full 3:4 front cover settles smoothly with ZERO horizontal/vertical cropping or squish
-                let uniformScale = 1.0 + (min(scaleXStart, scaleYStart) - 1.0) * (1.0 - shrinkEased)
-                t = CATransform3DScale(t, uniformScale, uniformScale, 1.0)
-            }
+            t = CATransform3DScale(t, bookScale, bookScale, 1.0)
             t = CATransform3DRotate(t, angle, 0, 1, 0)
 
             frontCoverPivot.layer.position = CGPoint(x: spineX, y: centerY)
@@ -475,7 +534,7 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
         }
     }
 
-    // MARK: - Responsive, Non-Stalling Left-Side Gesture Handling
+    // MARK: - Responsive Full-Height Left-Side Gesture Handling
 
     private var leftTriggerWidth: CGFloat {
         max(120, view.bounds.width * 0.45)
@@ -500,7 +559,6 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
 
         let trans = pan.translation(in: view)
         let vel = pan.velocity(in: view)
-        // Forgiving rightward check: never stalls on a momentary zero-velocity initial sample
         let movingRight = trans.x > 2 || vel.x > 30
         guard movingRight else { return false }
         let dx = max(abs(trans.x), abs(vel.x) * 0.016)
@@ -523,17 +581,18 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
         let w = max(view.bounds.width, 1)
         let tx = max(0, pan.translation(in: view).x)
         let vx = pan.velocity(in: view).x
-        let progress = min(max(tx / (w * 0.56), 0), 1)
+        let divisor: CGFloat = closeStyle == .simpleSlide ? 0.85 : 0.56
+        let progress = min(max(tx / (w * divisor), 0), 1)
 
         switch pan.state {
         case .began:
             cancelInFlightAnimations()
             isPanActive = true
-            prepareSnapshotStageIfNeeded()
-            applyBookClose(progress: progress, disableImplicitActions: true)
+            prepareStageIfNeeded()
+            applyTransition(progress: progress, disableImplicitActions: true)
 
         case .changed:
-            applyBookClose(progress: progress, disableImplicitActions: true)
+            applyTransition(progress: progress, disableImplicitActions: true)
 
         case .ended, .cancelled, .failed:
             isPanActive = false
@@ -554,9 +613,20 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
         guard !isDismissing else { return }
         cancelInFlightAnimations()
         isDismissing = true
-        prepareSnapshotStageIfNeeded()
-        applyBookClose(progress: 0.01, disableImplicitActions: true)
+        prepareStageIfNeeded()
 
+        if closeStyle == .simpleSlide {
+            applySimpleSlide(progress: 0.0, disableImplicitActions: true)
+            UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut]) {
+                self.applySimpleSlide(progress: 1.0, disableImplicitActions: false)
+            } completion: { _ in
+                self.slideWrapper.isHidden = true
+                self.onDismiss()
+            }
+            return
+        }
+
+        applyBookClose(progress: 0.01, disableImplicitActions: true)
         UIView.animateKeyframes(withDuration: 0.38, delay: 0, options: [.calculationModeCubic]) {
             UIView.addKeyframe(withRelativeStartTime: 0.0, relativeDuration: 0.24) {
                 self.applyBookClose(progress: 0.22, disableImplicitActions: false)
@@ -571,6 +641,18 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
 
     private func finishClosing(from startProgress: CGFloat) {
         isDismissing = true
+
+        if closeStyle == .simpleSlide {
+            let dur = max(0.14, Double(1.0 - startProgress) * 0.24)
+            UIView.animate(withDuration: dur, delay: 0, options: [.curveEaseOut]) {
+                self.applySimpleSlide(progress: 1.0, disableImplicitActions: false)
+            } completion: { _ in
+                self.slideWrapper.isHidden = true
+                self.onDismiss()
+            }
+            return
+        }
+
         if startProgress >= 0.94 {
             flyClosedBookToShelf()
             return
@@ -598,7 +680,10 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
     }
 
     private func flyClosedBookToShelf() {
-        let targetGlobal = store.isShelfTabVisible ? store.shelfCoverFrames[launch.bookId] : nil
+        let compositeKey = BookItem.makeCompositeKey(bookId: launch.bookId, sourceKind: launch.sourceKind)
+        let targetGlobal = store.isShelfTabVisible
+            ? (store.shelfCoverFrames[compositeKey] ?? store.shelfCoverFrames[launch.bookId])
+            : nil
         let hasValidTarget = targetGlobal.map { rect in
             rect.width > 20 && rect.height > 20 && view.bounds.intersects(rect)
         } ?? false
@@ -619,7 +704,6 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
                 self.readerShadowWrapper.alpha = 0
                 self.pageStackEdgeView.alpha = 0
 
-                // Pure GPU transform to land onto exact shelf slot (zero relayout!)
                 self.frontCoverPivot.layer.position = CGPoint(x: localRect.minX, y: localRect.midY)
                 self.frontCoverPivot.layer.transform = CATransform3DMakeScale(sx, sy, 1.0)
                 self.frontCoverPivot.layer.shadowOpacity = 0.08
@@ -649,10 +733,10 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
             initialSpringVelocity: 0.25,
             options: [.curveEaseOut, .allowUserInteraction]
         ) {
-            self.applyBookClose(progress: 0.0, disableImplicitActions: false)
+            self.applyTransition(progress: 0.0, disableImplicitActions: false)
         } completion: { finished in
             if finished && !self.isPanActive && !self.isDismissing {
-                self.teardownSnapshotStage()
+                self.teardownStage()
             }
         }
     }

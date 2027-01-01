@@ -11,6 +11,11 @@ final class BookSourceClient {
     private var activeHeadersStorage: [String: String] = [:]
     private var activeKindStorage: BookSourceKind = .fanqieAPI
 
+    // Always tracks the active/fallback Fanqie-API host so Fanqie books & covers
+    // still work 100% even when the user switches the Discover tab to Qimao!
+    private var fanqieBaseURLStorage: String = defaultBaseURL
+    private var fanqieHeadersStorage: [String: String] = [:]
+
     private static let defaultHeaders: [String: String] = [
         "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15",
         "Origin": "https://fanqiecli.com",
@@ -29,26 +34,35 @@ final class BookSourceClient {
 
         let saved = UserDefaults.standard.string(forKey: "fanqieshell.source.baseURL") ?? ""
         let normalized = BookSourceItem.normalizeURL(saved)
-        if !normalized.isEmpty {
+        if !normalized.isEmpty && !normalized.contains("wtzw.com") {
             activeBaseURLStorage = normalized
+            fanqieBaseURLStorage = normalized
         }
     }
 
-    func applyActiveSource(baseURL: String, customHeaders: [String: String]?, kind: BookSourceKind = .fanqieAPI) {
+    func applyActiveSource(
+        baseURL: String,
+        customHeaders: [String: String]?,
+        kind: BookSourceKind = .fanqieAPI,
+        fallbackFanqieBaseURL: String? = nil,
+        fallbackFanqieHeaders: [String: String]? = nil
+    ) {
         let normalized = BookSourceItem.normalizeURL(baseURL)
         let cleanedHeaders = Self.sanitizeHeaders(customHeaders)
         lock.lock()
         activeBaseURLStorage = normalized.isEmpty ? Self.defaultBaseURL : normalized
         activeHeadersStorage = cleanedHeaders
         activeKindStorage = kind
-        lock.unlock()
-    }
 
-    var activeKind: BookSourceKind {
-        lock.lock()
-        let k = activeKindStorage
+        if kind == .fanqieAPI {
+            fanqieBaseURLStorage = normalized.isEmpty ? Self.defaultBaseURL : normalized
+            fanqieHeadersStorage = cleanedHeaders
+        } else if let fb = fallbackFanqieBaseURL {
+            let normFb = BookSourceItem.normalizeURL(fb)
+            fanqieBaseURLStorage = normFb.isEmpty ? Self.defaultBaseURL : normFb
+            fanqieHeadersStorage = Self.sanitizeHeaders(fallbackFanqieHeaders)
+        }
         lock.unlock()
-        return k
     }
 
     static func sanitizeHeaders(_ headers: [String: String]?) -> [String: String] {
@@ -71,9 +85,23 @@ final class BookSourceClient {
         return current
     }
 
-    private var currentHeaders: [String: String] {
+    var fanqieBaseURL: String {
         lock.lock()
-        let custom = activeHeadersStorage
+        let current = fanqieBaseURLStorage
+        lock.unlock()
+        return current
+    }
+
+    var activeKind: BookSourceKind {
+        lock.lock()
+        let k = activeKindStorage
+        lock.unlock()
+        return k
+    }
+
+    var fanqieRequestHeaders: [String: String] {
+        lock.lock()
+        let custom = fanqieHeadersStorage
         lock.unlock()
         var merged = Self.defaultHeaders
         for (k, v) in custom {
@@ -82,14 +110,19 @@ final class BookSourceClient {
         return merged
     }
 
-    func resolveImageURL(_ raw: String) -> URL? {
+    func resolveImageURL(_ raw: String, sourceKind: BookSourceKind? = nil) -> URL? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
             return URL(string: trimmed)
         }
         if trimmed.hasPrefix("/") {
-            return URL(string: baseURL + trimmed)
+            // Relative paths (like /api/proxy/image?...) ALWAYS belong to Fanqie API host,
+            // never to Qimao's api-bc.wtzw.com!
+            let host = (sourceKind == .qimaoNative && !trimmed.hasPrefix("/api/proxy/"))
+                ? baseURL
+                : fanqieBaseURL
+            return URL(string: host + trimmed)
         }
         return URL(string: trimmed)
     }
@@ -97,23 +130,23 @@ final class BookSourceClient {
     private func makeRequest(for url: URL, headers: [String: String]? = nil, timeout: TimeInterval = 15) -> URLRequest {
         var req = URLRequest(url: url, timeoutInterval: timeout)
         req.httpMethod = "GET"
-        let effective = headers ?? currentHeaders
+        let effective = headers ?? fanqieRequestHeaders
         for (k, v) in effective {
             req.setValue(v, forHTTPHeaderField: k)
         }
         return req
     }
 
-    private func url(for path: String) throws -> URL {
-        guard let u = URL(string: baseURL + path) else {
+    private func fanqieURL(for path: String) throws -> URL {
+        guard let u = URL(string: fanqieBaseURL + path) else {
             throw URLError(.badURL)
         }
         return u
     }
 
-    private func fetch<T: Decodable>(_ type: T.Type, path: String) async throws -> T {
-        let u = try url(for: path)
-        let req = makeRequest(for: u)
+    private func fetchFanqie<T: Decodable>(_ type: T.Type, path: String) async throws -> T {
+        let u = try fanqieURL(for: path)
+        let req = makeRequest(for: u, headers: fanqieRequestHeaders)
         let (data, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw URLError(.badServerResponse)
@@ -145,7 +178,6 @@ final class BookSourceClient {
             headers[k] = v
         }
 
-        // Prefer /api/health, fallback to /api/home for compatible custom mirrors
         guard let healthURL = URL(string: normalized + "/api/health") else {
             return SourceCheckResult(ok: false, latencyMs: nil, message: "地址格式无效", checkedAt: checkedAt)
         }
@@ -236,16 +268,21 @@ final class BookSourceClient {
         if kind == .qimaoNative {
             return try await QimaoEngine.shared.fetchHome()
         }
-        return try await fetch(HomeResponse.self, path: "/api/home")
+        return try await fetchFanqie(HomeResponse.self, path: "/api/home")
+    }
+
+    func fetchQimaoRanking(isGirl: String, rankType: String) async throws -> HomeResponse {
+        try await QimaoEngine.shared.fetchRankingHome(isGirl: isGirl, rankType: rankType)
     }
 
     func search(query: String, offset: Int = 0, sourceKind: BookSourceKind? = nil) async throws -> SearchResponse {
         let kind = sourceKind ?? activeKind
         if kind == .qimaoNative {
-            return try await QimaoEngine.shared.search(query: query)
+            let page = max(1, (offset / 10) + 1)
+            return try await QimaoEngine.shared.search(query: query, page: page)
         }
         let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
-        return try await fetch(SearchResponse.self, path: "/api/search?q=\(encoded)&offset=\(offset)")
+        return try await fetchFanqie(SearchResponse.self, path: "/api/search?q=\(encoded)&offset=\(offset)")
     }
 
     func fetchBookDetail(bookId: String, sourceKind: BookSourceKind? = nil) async throws -> BookSummary {
@@ -254,16 +291,16 @@ final class BookSourceClient {
             return try await QimaoEngine.shared.fetchBookDetail(bookId: bookId)
         }
         let bid = bookId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? bookId
-        return try await fetch(BookSummary.self, path: "/api/books/\(bid)")
+        return try await fetchFanqie(BookSummary.self, path: "/api/books/\(bid)")
     }
 
-    func fetchChapters(bookId: String, sourceKind: BookSourceKind? = nil) async throws -> [ChapterSummary] {
+    func fetchChapters(bookId: String, sourceKind: BookSourceKind? = nil, forceRefresh: Bool = false) async throws -> [ChapterSummary] {
         let kind = sourceKind ?? activeKind
         if kind == .qimaoNative {
-            return try await QimaoEngine.shared.fetchChapters(bookId: bookId)
+            return try await QimaoEngine.shared.fetchChapters(bookId: bookId, forceRefresh: forceRefresh)
         }
         let bid = bookId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? bookId
-        return try await fetch([ChapterSummary].self, path: "/api/books/\(bid)/chapters")
+        return try await fetchFanqie([ChapterSummary].self, path: "/api/books/\(bid)/chapters")
     }
 
     func fetchChapter(bookId: String, itemId: String, allowCache: Bool = true, sourceKind: BookSourceKind? = nil) async throws -> ChapterContent {
@@ -281,8 +318,8 @@ final class BookSourceClient {
 
         let bid = bookId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? bookId
         let iid = itemId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? itemId
-        let u = try url(for: "/api/books/\(bid)/chapters/\(iid)")
-        let req = makeRequest(for: u)
+        let u = try fanqieURL(for: "/api/books/\(bid)/chapters/\(iid)")
+        let req = makeRequest(for: u, headers: fanqieRequestHeaders)
         let (data, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw URLError(.badServerResponse)
@@ -299,7 +336,7 @@ final class BookSourceClient {
         if kind == .qimaoNative { return [:] }
         let bid = bookId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? bookId
         let iid = itemId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? itemId
-        let list = try await fetch([ParagraphStat].self, path: "/api/books/\(bid)/chapters/\(iid)/paragraphs")
+        let list = try await fetchFanqie([ParagraphStat].self, path: "/api/books/\(bid)/chapters/\(iid)/paragraphs")
         var map: [Int: Int] = [:]
         for p in list where p.count > 0 {
             map[p.paraIndex] = p.count
@@ -311,7 +348,7 @@ final class BookSourceClient {
         let bid = bookId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? bookId
         let iid = itemId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? itemId
         let cur = cursor.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? cursor
-        return try await fetch(CommentPageResponse.self, path: "/api/books/\(bid)/chapters/\(iid)/paragraphs/\(paraIndex)/comments?cursor=\(cur)&limit=15")
+        return try await fetchFanqie(CommentPageResponse.self, path: "/api/books/\(bid)/chapters/\(iid)/paragraphs/\(paraIndex)/comments?cursor=\(cur)&limit=15")
     }
 
     func fetchReviews(bookId: String, cursor: String = "0", sourceKind: BookSourceKind? = nil) async throws -> CommentPageResponse {
@@ -321,10 +358,10 @@ final class BookSourceClient {
         }
         let bid = bookId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? bookId
         let cur = cursor.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? cursor
-        return try await fetch(CommentPageResponse.self, path: "/api/books/\(bid)/reviews?cursor=\(cur)&limit=10")
+        return try await fetchFanqie(CommentPageResponse.self, path: "/api/books/\(bid)/reviews?cursor=\(cur)&limit=10")
     }
 
-    // MARK: - Local Chapter Cache
+    // MARK: - Local Chapter & Image Cache
 
     private func cacheFileURL(bookId: String, itemId: String) -> URL {
         let safeBook = bookId.filter { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
@@ -333,22 +370,40 @@ final class BookSourceClient {
     }
 
     func cacheSizeText() -> String {
-        guard let urls = try? FileManager.default.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: [.fileSizeKey]) else {
-            return "0 KB"
-        }
-        var total: Int64 = 0
-        for u in urls {
+        let chapterURLs = (try? FileManager.default.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+        var total: Int64 = ImageCacheManager.shared.cacheSizeBytes()
+        var fanqieChapters = 0
+        var qimaoBooks = 0
+        for u in chapterURLs {
             let sz = (try? u.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             total += Int64(sz)
+            let ext = u.pathExtension.lowercased()
+            if ext == "zip" {
+                qimaoBooks += 1
+            } else if ext == "json" {
+                fanqieChapters += 1
+            }
         }
+
+        let sizeStr: String
         if total < 1024 * 1024 {
-            return String(format: "%.0f KB（%d 章）", Double(total) / 1024.0, urls.count)
+            sizeStr = String(format: "%.0f KB", Double(total) / 1024.0)
+        } else {
+            sizeStr = String(format: "%.1f MB", Double(total) / (1024.0 * 1024.0))
         }
-        return String(format: "%.1f MB（%d 章）", Double(total) / (1024.0 * 1024.0), urls.count)
+
+        var details: [String] = []
+        if fanqieChapters > 0 { details.append("\(fanqieChapters) 章") }
+        if qimaoBooks > 0 { details.append("\(qimaoBooks) 本七猫") }
+        if details.isEmpty {
+            return sizeStr
+        }
+        return "\(sizeStr)（\(details.joined(separator: " · "))）"
     }
 
     func clearCache() {
         QimaoEngine.shared.clearMemoryCache()
+        ImageCacheManager.shared.clearCache()
         try? FileManager.default.removeItem(at: cacheDir)
         try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
     }

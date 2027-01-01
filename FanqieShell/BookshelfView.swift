@@ -179,7 +179,7 @@ struct BookshelfView: View {
     private func gridCard(_ book: BookItem) -> some View {
         Button { openBook(book) } label: {
             VStack(alignment: .leading, spacing: 6) {
-                CoverImageView(rawURL: book.coverURL)
+                CoverImageView(rawURL: book.coverURL, sourceKind: book.effectiveSourceKind)
                     .aspectRatio(0.75, contentMode: .fit)
                     .overlay(alignment: .topLeading) {
                         if book.pinned {
@@ -195,7 +195,7 @@ struct BookshelfView: View {
                     .overlay(alignment: .topTrailing) {
                         if selectedTab == .recent {
                             Button {
-                                store.toggleShelf(bookId: book.bookId)
+                                store.toggleShelf(bookId: book.bookId, sourceKind: book.effectiveSourceKind)
                             } label: {
                                 Image(systemName: book.inShelf ? "bookmark.fill" : "plus")
                                     .font(.system(size: 11, weight: .bold))
@@ -206,6 +206,19 @@ struct BookshelfView: View {
                             }
                             .buttonStyle(.plain)
                             .padding(5)
+                        }
+                    }
+                    .overlay(alignment: .bottomLeading) {
+                        if book.effectiveSourceKind == .qimaoNative {
+                            Text("七猫")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(Color.purple.opacity(0.84))
+                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                .padding(.leading, 5)
+                                .padding(.bottom, 6)
                         }
                     }
                     .overlay(alignment: .bottom) {
@@ -224,10 +237,10 @@ struct BookshelfView: View {
                         GeometryReader { g in
                             Color.clear
                                 .onAppear {
-                                    store.shelfCoverFrames[book.bookId] = g.frame(in: .global)
+                                    store.shelfCoverFrames[book.compositeKey] = g.frame(in: .global)
                                 }
                                 .onChange(of: g.frame(in: .global)) { rect in
-                                    store.shelfCoverFrames[book.bookId] = rect
+                                    store.shelfCoverFrames[book.compositeKey] = rect
                                 }
                         }
                     )
@@ -256,17 +269,17 @@ struct BookshelfView: View {
     private func bookRow(_ book: BookItem) -> some View {
         Button { openBook(book) } label: {
             HStack(spacing: 12) {
-                CoverImageView(rawURL: book.coverURL)
+                CoverImageView(rawURL: book.coverURL, sourceKind: book.effectiveSourceKind)
                     .frame(width: 48, height: 64)
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     .background(
                         GeometryReader { g in
                             Color.clear
                                 .onAppear {
-                                    store.shelfCoverFrames[book.bookId] = g.frame(in: .global)
+                                    store.shelfCoverFrames[book.compositeKey] = g.frame(in: .global)
                                 }
                                 .onChange(of: g.frame(in: .global)) { rect in
-                                    store.shelfCoverFrames[book.bookId] = rect
+                                    store.shelfCoverFrames[book.compositeKey] = rect
                                 }
                         }
                     )
@@ -304,17 +317,21 @@ struct BookshelfView: View {
         .buttonStyle(.plain)
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
             if selectedTab == .shelf {
-                Button(role: .destructive) { store.removeFromShelf(bookId: book.bookId) } label: {
+                Button(role: .destructive) {
+                    store.removeFromShelf(bookId: book.bookId, sourceKind: book.effectiveSourceKind)
+                } label: {
                     Label("移出", systemImage: "bookmark.slash")
                 }
             } else {
-                Button(role: .destructive) { store.deleteRecord(bookId: book.bookId) } label: {
+                Button(role: .destructive) {
+                    store.deleteRecord(bookId: book.bookId, sourceKind: book.effectiveSourceKind)
+                } label: {
                     Label("删除", systemImage: "trash")
                 }
             }
         }
         .swipeActions(edge: .leading, allowsFullSwipe: false) {
-            Button { store.togglePin(bookId: book.bookId) } label: {
+            Button { store.togglePin(bookId: book.bookId, sourceKind: book.effectiveSourceKind) } label: {
                 Label(book.pinned ? "取消置顶" : "置顶", systemImage: book.pinned ? "pin.slash" : "pin")
             }
             .tint(ReaderTheme.accent)
@@ -325,16 +342,51 @@ struct BookshelfView: View {
     @ViewBuilder
     private func bookContextMenu(_ book: BookItem) -> some View {
         Button { openBook(book) } label: { Label("继续阅读", systemImage: "book") }
-        Button { store.togglePin(bookId: book.bookId) } label: {
+        Button { store.togglePin(bookId: book.bookId, sourceKind: book.effectiveSourceKind) } label: {
             Label(book.pinned ? "取消置顶" : "置顶", systemImage: book.pinned ? "pin.slash" : "pin")
+        }
+        if book.effectiveSourceKind == .qimaoNative {
+            Divider()
+            Button {
+                Task {
+                    store.showToast("正在更新《\(book.bookName)》缓存…")
+                    do {
+                        let count = try await QimaoEngine.shared.refreshBookCache(bookId: book.bookId)
+                        store.showToast("已更新最新缓存（共 \(count) 章）")
+                    } catch {
+                        store.showToast("更新缓存失败，请检查网络")
+                    }
+                }
+            } label: {
+                Label("更新连载缓存", systemImage: "arrow.clockwise")
+            }
+            Button {
+                Task {
+                    store.showToast("正在导出《\(book.bookName)》TXT…")
+                    do {
+                        let url = try await QimaoEngine.shared.exportBookAsTXT(
+                            bookId: book.bookId,
+                            fallbackName: book.bookName,
+                            fallbackAuthor: book.author
+                        )
+                        shareItem = ShareSheetItem(url: url)
+                    } catch {
+                        store.showToast("导出失败：\(error.localizedDescription)")
+                    }
+                }
+            } label: {
+                Label("导出整本 TXT", systemImage: "doc.text")
+            }
         }
         Divider()
         if book.inShelf {
-            Button(role: .destructive) { store.removeFromShelf(bookId: book.bookId) } label: {
+            Button(role: .destructive) {
+                store.removeFromShelf(bookId: book.bookId, sourceKind: book.effectiveSourceKind)
+            } label: {
                 Label("移出书架", systemImage: "bookmark.slash")
             }
         } else {
-            Button { store.toggleShelf(bookId: book.bookId) } label: {
+            Button { store.toggleShelf(bookId: book.bookId, sourceKind: book.effectiveSourceKind) } label: {
                 Label("加入书架", systemImage: "bookmark")
             }
         }

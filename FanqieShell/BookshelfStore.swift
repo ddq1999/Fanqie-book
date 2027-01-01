@@ -9,12 +9,43 @@ final class BookshelfStore: ObservableObject {
     @Published private(set) var checkingSourceIds: Set<String> = []
     @Published private(set) var isCheckingAllSources: Bool = false
     @Published private(set) var sourceRevision: Int = 0
+    @Published private(set) var searchHistory: [String] = []
     @Published var toastMessage: String?
+
+    private var isSyncingTheme = false
 
     // Global Reader Settings (tuned to match official Fanqie Novel defaults)
     @Published var isDarkMode: Bool {
-        didSet { UserDefaults.standard.set(isDarkMode, forKey: "fanqieshell.theme.isDark") }
+        didSet {
+            UserDefaults.standard.set(isDarkMode, forKey: "fanqieshell.theme.isDark")
+            guard !isSyncingTheme else { return }
+            isSyncingTheme = true
+            if isDarkMode {
+                paperThemeRaw = ReaderPaperTheme.night.rawValue
+            } else if paperTheme == .night {
+                paperThemeRaw = lastLightPaperThemeRaw
+            }
+            isSyncingTheme = false
+        }
     }
+    @Published var paperThemeRaw: String {
+        didSet {
+            UserDefaults.standard.set(paperThemeRaw, forKey: "fanqieshell.reader.paperTheme")
+            let theme = ReaderPaperTheme(rawValue: paperThemeRaw) ?? .day
+            if !theme.isDark {
+                lastLightPaperThemeRaw = theme.rawValue
+                UserDefaults.standard.set(lastLightPaperThemeRaw, forKey: "fanqieshell.reader.lastLightTheme")
+            }
+            guard !isSyncingTheme else { return }
+            isSyncingTheme = true
+            if isDarkMode != theme.isDark {
+                isDarkMode = theme.isDark
+            }
+            isSyncingTheme = false
+        }
+    }
+    private var lastLightPaperThemeRaw: String = ReaderPaperTheme.day.rawValue
+
     @Published var fontOptionRaw: String {
         didSet { UserDefaults.standard.set(fontOptionRaw, forKey: "fanqieshell.reader.fontOption") }
     }
@@ -39,8 +70,30 @@ final class BookshelfStore: ObservableObject {
     @Published var keepScreenAwake: Bool {
         didSet { UserDefaults.standard.set(keepScreenAwake, forKey: "fanqieshell.reader.keepAwake") }
     }
+    @Published var showReaderStatusBar: Bool {
+        didSet { UserDefaults.standard.set(showReaderStatusBar, forKey: "fanqieshell.reader.showStatusBar") }
+    }
+    @Published var readerCloseStyleRaw: String {
+        didSet { UserDefaults.standard.set(readerCloseStyleRaw, forKey: "fanqieshell.reader.closeStyle") }
+    }
+    @Published var followSystemBrightness: Bool {
+        didSet { UserDefaults.standard.set(followSystemBrightness, forKey: "fanqieshell.reader.followBrightness") }
+    }
+    @Published var readerBrightness: Double {
+        didSet { UserDefaults.standard.set(readerBrightness, forKey: "fanqieshell.reader.brightness") }
+    }
     @Published var sourceBaseURL: String {
         didSet { UserDefaults.standard.set(sourceBaseURL, forKey: "fanqieshell.source.baseURL") }
+    }
+
+    var paperTheme: ReaderPaperTheme {
+        get { ReaderPaperTheme(rawValue: paperThemeRaw) ?? (isDarkMode ? .night : .day) }
+        set { paperThemeRaw = newValue.rawValue }
+    }
+
+    var readerCloseStyle: ReaderCloseStyle {
+        get { ReaderCloseStyle(rawValue: readerCloseStyleRaw) ?? .book3D }
+        set { readerCloseStyleRaw = newValue.rawValue }
     }
 
     var fontOption: ReaderFontOption {
@@ -61,18 +114,41 @@ final class BookshelfStore: ObservableObject {
     private let storageKey = "fanqieshell.bookshelf.v1"
     private let sourcesStorageKey = "fanqieshell.sources.v1"
     private let activeSourceIdKey = "fanqieshell.sources.activeId"
+    private let searchHistoryKey = "fanqieshell.search.history.v1"
     private var toastTask: Task<Void, Never>?
-    /// Non-published global screen rects of visible bookshelf covers for zero-overhead 3D close landing.
+    private var saveDebounceTask: Task<Void, Never>?
+    /// Non-published global screen rects of visible bookshelf covers keyed by `BookItem.compositeKey`.
     var shelfCoverFrames: [String: CGRect] = [:]
     var isShelfTabVisible: Bool = true
 
     init() {
         let ud = UserDefaults.standard
+        let initialDark: Bool
         if ud.object(forKey: "fanqieshell.theme.isDark") != nil {
-            isDarkMode = ud.bool(forKey: "fanqieshell.theme.isDark")
+            initialDark = ud.bool(forKey: "fanqieshell.theme.isDark")
         } else {
-            isDarkMode = UITraitCollection.current.userInterfaceStyle == .dark
+            initialDark = UITraitCollection.current.userInterfaceStyle == .dark
         }
+        isDarkMode = initialDark
+
+        let savedLight = ud.string(forKey: "fanqieshell.reader.lastLightTheme")
+        if let savedLight, let t = ReaderPaperTheme(rawValue: savedLight), !t.isDark {
+            lastLightPaperThemeRaw = t.rawValue
+        } else {
+            lastLightPaperThemeRaw = ReaderPaperTheme.day.rawValue
+        }
+
+        if let savedPaper = ud.string(forKey: "fanqieshell.reader.paperTheme"),
+           let parsedPaper = ReaderPaperTheme(rawValue: savedPaper) {
+            if initialDark {
+                paperThemeRaw = ReaderPaperTheme.night.rawValue
+            } else {
+                paperThemeRaw = parsedPaper.isDark ? lastLightPaperThemeRaw : parsedPaper.rawValue
+            }
+        } else {
+            paperThemeRaw = initialDark ? ReaderPaperTheme.night.rawValue : lastLightPaperThemeRaw
+        }
+
         fontOptionRaw = ud.string(forKey: "fanqieshell.reader.fontOption") ?? ReaderFontOption.pingFang.rawValue
         let savedFont = ud.double(forKey: "fanqieshell.reader.fontSize")
         fontSize = savedFont > 0 ? savedFont : 18.5
@@ -88,10 +164,41 @@ final class BookshelfStore: ObservableObject {
             ? ud.bool(forKey: "fanqieshell.reader.showComments") : true
         keepScreenAwake = ud.object(forKey: "fanqieshell.reader.keepAwake") != nil
             ? ud.bool(forKey: "fanqieshell.reader.keepAwake") : true
+        showReaderStatusBar = ud.object(forKey: "fanqieshell.reader.showStatusBar") != nil
+            ? ud.bool(forKey: "fanqieshell.reader.showStatusBar") : true
+        readerCloseStyleRaw = ud.string(forKey: "fanqieshell.reader.closeStyle") ?? ReaderCloseStyle.book3D.rawValue
+        followSystemBrightness = ud.object(forKey: "fanqieshell.reader.followBrightness") != nil
+            ? ud.bool(forKey: "fanqieshell.reader.followBrightness") : true
+        let savedBrightness = ud.double(forKey: "fanqieshell.reader.brightness")
+        readerBrightness = savedBrightness > 0 ? min(max(savedBrightness, 0.05), 1.0) : 0.5
         let savedBase = ud.string(forKey: "fanqieshell.source.baseURL") ?? ""
         sourceBaseURL = savedBase.isEmpty ? BookSourceClient.defaultBaseURL : savedBase
+        searchHistory = ud.stringArray(forKey: searchHistoryKey) ?? []
         load()
         loadSources(legacyBaseURL: savedBase)
+    }
+
+    // MARK: - Search History
+
+    func recordSearchQuery(_ raw: String) {
+        let q = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        searchHistory.removeAll { $0.caseInsensitiveCompare(q) == .orderedSame }
+        searchHistory.insert(q, at: 0)
+        if searchHistory.count > 12 {
+            searchHistory = Array(searchHistory.prefix(12))
+        }
+        UserDefaults.standard.set(searchHistory, forKey: searchHistoryKey)
+    }
+
+    func removeSearchQuery(_ q: String) {
+        searchHistory.removeAll { $0 == q }
+        UserDefaults.standard.set(searchHistory, forKey: searchHistoryKey)
+    }
+
+    func clearSearchHistory() {
+        searchHistory.removeAll()
+        UserDefaults.standard.removeObject(forKey: searchHistoryKey)
     }
 
     // MARK: - Bookshelf
@@ -109,12 +216,20 @@ final class BookshelfStore: ObservableObject {
         items.sorted { $0.updatedAt > $1.updatedAt }
     }
 
-    func book(for bookId: String) -> BookItem? {
-        items.first { $0.bookId == bookId }
+    private func indexOfBook(bookId: String, sourceKind: BookSourceKind?) -> Int? {
+        if let kind = sourceKind {
+            return items.firstIndex { $0.bookId == bookId && $0.effectiveSourceKind == kind }
+        }
+        return items.firstIndex { $0.bookId == bookId }
     }
 
-    func isInShelf(_ bookId: String) -> Bool {
-        book(for: bookId)?.inShelf == true
+    func book(for bookId: String, sourceKind: BookSourceKind? = nil) -> BookItem? {
+        guard let idx = indexOfBook(bookId: bookId, sourceKind: sourceKind) else { return nil }
+        return items[idx]
+    }
+
+    func isInShelf(_ bookId: String, sourceKind: BookSourceKind? = nil) -> Bool {
+        book(for: bookId, sourceKind: sourceKind)?.inShelf == true
     }
 
     func updateProgress(
@@ -131,7 +246,7 @@ final class BookshelfStore: ObservableObject {
         sourceKind: BookSourceKind = .fanqieAPI
     ) {
         let now = Date().timeIntervalSince1970
-        if let idx = items.firstIndex(where: { $0.bookId == bookId }) {
+        if let idx = indexOfBook(bookId: bookId, sourceKind: sourceKind) {
             var b = items[idx]
             if !bookName.isEmpty { b.bookName = bookName }
             if !author.isEmpty { b.author = author }
@@ -162,11 +277,15 @@ final class BookshelfStore: ObservableObject {
                 sourceKind: sourceKind
             ))
         }
-        trimAndSave()
+        if markInShelf != nil {
+            trimAndSave(immediate: true)
+        } else {
+            trimAndSave(immediate: false)
+        }
     }
 
     func addOrToggleShelf(from detail: BookSummary) {
-        if let idx = items.firstIndex(where: { $0.bookId == detail.bookId }) {
+        if let idx = indexOfBook(bookId: detail.bookId, sourceKind: detail.sourceKind) {
             items[idx].inShelf.toggle()
             if !items[idx].inShelf {
                 items[idx].pinned = false
@@ -181,7 +300,7 @@ final class BookshelfStore: ObservableObject {
             }
             items[idx].sourceKind = detail.sourceKind
             let added = items[idx].inShelf
-            save()
+            saveImmediate()
             showToast(added ? "已加入书架：\(detail.bookName)" : "已移出书架：\(detail.bookName)")
         } else {
             items.append(BookItem(
@@ -199,40 +318,44 @@ final class BookshelfStore: ObservableObject {
                 pinned: false,
                 sourceKind: detail.sourceKind
             ))
-            trimAndSave()
+            trimAndSave(immediate: true)
             showToast("已加入书架：\(detail.bookName)")
         }
     }
 
-    func toggleShelf(bookId: String) {
-        guard let idx = items.firstIndex(where: { $0.bookId == bookId }) else { return }
+    func toggleShelf(bookId: String, sourceKind: BookSourceKind? = nil) {
+        guard let idx = indexOfBook(bookId: bookId, sourceKind: sourceKind) else { return }
         items[idx].inShelf.toggle()
         if !items[idx].inShelf { items[idx].pinned = false }
         let added = items[idx].inShelf
         let name = items[idx].bookName
-        save()
+        saveImmediate()
         showToast(added ? "已加入书架：\(name)" : "已移出书架：\(name)")
     }
 
-    func togglePin(bookId: String) {
-        guard let idx = items.firstIndex(where: { $0.bookId == bookId }) else { return }
+    func togglePin(bookId: String, sourceKind: BookSourceKind? = nil) {
+        guard let idx = indexOfBook(bookId: bookId, sourceKind: sourceKind) else { return }
         if !items[idx].inShelf { items[idx].inShelf = true }
         items[idx].pinned.toggle()
-        save()
+        saveImmediate()
     }
 
-    func removeFromShelf(bookId: String) {
-        guard let idx = items.firstIndex(where: { $0.bookId == bookId }) else { return }
+    func removeFromShelf(bookId: String, sourceKind: BookSourceKind? = nil) {
+        guard let idx = indexOfBook(bookId: bookId, sourceKind: sourceKind) else { return }
         let name = items[idx].bookName
         items[idx].inShelf = false
         items[idx].pinned = false
-        save()
+        saveImmediate()
         showToast("已移出书架：\(name)")
     }
 
-    func deleteRecord(bookId: String) {
-        items.removeAll { $0.bookId == bookId }
-        save()
+    func deleteRecord(bookId: String, sourceKind: BookSourceKind? = nil) {
+        if let kind = sourceKind {
+            items.removeAll { $0.bookId == bookId && $0.effectiveSourceKind == kind }
+        } else {
+            items.removeAll { $0.bookId == bookId }
+        }
+        saveImmediate()
     }
 
     // MARK: - Book Source Management
@@ -673,7 +796,7 @@ final class BookshelfStore: ObservableObject {
 
         var count = 0
         for incoming in incomingList {
-            if let idx = items.firstIndex(where: { $0.bookId == incoming.bookId }) {
+            if let idx = indexOfBook(bookId: incoming.bookId, sourceKind: incoming.effectiveSourceKind) {
                 var e = items[idx]
                 if incoming.inShelf { e.inShelf = true }
                 if incoming.pinned { e.pinned = true }
@@ -694,7 +817,7 @@ final class BookshelfStore: ObservableObject {
             }
             count += 1
         }
-        trimAndSave()
+        trimAndSave(immediate: true)
         if importedSourcesCount > 0 {
             showToast("已导入 \(count) 本书籍及 \(importedSourcesCount) 个书源")
         } else {
@@ -784,11 +907,37 @@ final class BookshelfStore: ObservableObject {
         }
     }
 
-    private func trimAndSave() {
+    func flushPendingSave() {
+        saveDebounceTask?.cancel()
+        saveDebounceTask = nil
+        saveImmediate()
+    }
+
+    private func trimAndSave(immediate: Bool = true) {
         let shelf = items.filter { $0.inShelf }
         let others = items.filter { !$0.inShelf }.sorted { $0.updatedAt > $1.updatedAt }.prefix(200)
         items = shelf + others
-        save()
+        if immediate {
+            saveImmediate()
+        } else {
+            scheduleDebouncedSave()
+        }
+    }
+
+    private func scheduleDebouncedSave() {
+        saveDebounceTask?.cancel()
+        let snapshot = items
+        let key = storageKey
+        saveDebounceTask = Task {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled else { return }
+            let data = await Task.detached(priority: .utility) {
+                try? JSONEncoder().encode(snapshot)
+            }.value
+            if let data {
+                UserDefaults.standard.set(data, forKey: key)
+            }
+        }
     }
 
     private func load() {
@@ -799,7 +948,9 @@ final class BookshelfStore: ObservableObject {
         items = decoded
     }
 
-    private func save() {
+    private func saveImmediate() {
+        saveDebounceTask?.cancel()
+        saveDebounceTask = nil
         guard let data = try? JSONEncoder().encode(items) else { return }
         UserDefaults.standard.set(data, forKey: storageKey)
     }
@@ -869,11 +1020,17 @@ final class BookshelfStore: ObservableObject {
 
     private func syncActiveSourceToClient(bumpRevision: Bool) {
         let active = activeSource
+        // Always supply a valid Fanqie API fallback so Fanqie books & covers work even while Qimao is active!
+        let fanqieFallback = sources.first(where: { $0.kind == .fanqieAPI && $0.isEnabled })
+            ?? sources.first(where: { $0.kind == .fanqieAPI })
+            ?? .builtInDefault()
         sourceBaseURL = active.normalizedBaseURL
         BookSourceClient.shared.applyActiveSource(
             baseURL: active.normalizedBaseURL,
             customHeaders: active.customHeaders,
-            kind: active.kind
+            kind: active.kind,
+            fallbackFanqieBaseURL: fanqieFallback.normalizedBaseURL,
+            fallbackFanqieHeaders: fanqieFallback.customHeaders
         )
         if bumpRevision {
             sourceRevision &+= 1

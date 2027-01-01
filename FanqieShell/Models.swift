@@ -391,7 +391,15 @@ struct BookItem: Identifiable, Codable, Equatable {
         sourceKind ?? .fanqieAPI
     }
 
-    var id: String { bookId }
+    var compositeKey: String {
+        Self.makeCompositeKey(bookId: bookId, sourceKind: effectiveSourceKind)
+    }
+
+    static func makeCompositeKey(bookId: String, sourceKind: BookSourceKind) -> String {
+        "\(sourceKind.rawValue):\(bookId)"
+    }
+
+    var id: String { compositeKey }
 
     var progressText: String? {
         if let idx = chapterIndex, let total = totalChapters, total > 0 {
@@ -659,22 +667,110 @@ enum ReaderFontOption: String, CaseIterable, Identifiable {
     }
 }
 
+enum ReaderCloseStyle: String, CaseIterable, Identifiable {
+    case book3D = "book3d"
+    case simpleSlide = "slide"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .book3D: return "3D 合书"
+        case .simpleSlide: return "简约侧滑"
+        }
+    }
+}
+
+enum ReaderPaperTheme: String, CaseIterable, Identifiable {
+    case day = "day"
+    case parchment = "parchment"
+    case eyeGreen = "eyegreen"
+    case night = "night"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .day: return "暖白"
+        case .parchment: return "羊皮纸"
+        case .eyeGreen: return "护眼绿"
+        case .night: return "暗夜"
+        }
+    }
+
+    var isDark: Bool { self == .night }
+
+    var bg: Color {
+        switch self {
+        case .day: return Color(red: 248 / 255, green: 244 / 255, blue: 235 / 255)
+        case .parchment: return Color(red: 239 / 255, green: 227 / 255, blue: 201 / 255)
+        case .eyeGreen: return Color(red: 206 / 255, green: 228 / 255, blue: 209 / 255)
+        case .night: return Color(red: 17 / 255, green: 18 / 255, blue: 21 / 255)
+        }
+    }
+
+    var surface: Color {
+        switch self {
+        case .day: return Color(red: 241 / 255, green: 235 / 255, blue: 224 / 255)
+        case .parchment: return Color(red: 230 / 255, green: 216 / 255, blue: 187 / 255)
+        case .eyeGreen: return Color(red: 192 / 255, green: 217 / 255, blue: 196 / 255)
+        case .night: return Color(red: 26 / 255, green: 27 / 255, blue: 30 / 255)
+        }
+    }
+
+    var text: Color {
+        switch self {
+        case .day: return Color(red: 36 / 255, green: 32 / 255, blue: 28 / 255)
+        case .parchment: return Color(red: 58 / 255, green: 44 / 255, blue: 28 / 255)
+        case .eyeGreen: return Color(red: 32 / 255, green: 50 / 255, blue: 37 / 255)
+        case .night: return Color(red: 217 / 255, green: 213 / 255, blue: 206 / 255)
+        }
+    }
+
+    var textUI: UIColor {
+        switch self {
+        case .day: return UIColor(red: 36 / 255, green: 32 / 255, blue: 28 / 255, alpha: 1)
+        case .parchment: return UIColor(red: 58 / 255, green: 44 / 255, blue: 28 / 255, alpha: 1)
+        case .eyeGreen: return UIColor(red: 32 / 255, green: 50 / 255, blue: 37 / 255, alpha: 1)
+        case .night: return UIColor(red: 217 / 255, green: 213 / 255, blue: 206 / 255, alpha: 1)
+        }
+    }
+
+    var muted: Color {
+        switch self {
+        case .day: return Color(red: 142 / 255, green: 132 / 255, blue: 120 / 255)
+        case .parchment: return Color(red: 135 / 255, green: 114 / 255, blue: 89 / 255)
+        case .eyeGreen: return Color(red: 86 / 255, green: 114 / 255, blue: 94 / 255)
+        case .night: return Color(red: 122 / 255, green: 118 / 255, blue: 112 / 255)
+        }
+    }
+
+    var mutedUI: UIColor {
+        switch self {
+        case .day: return UIColor(red: 130 / 255, green: 120 / 255, blue: 108 / 255, alpha: 1)
+        case .parchment: return UIColor(red: 126 / 255, green: 104 / 255, blue: 80 / 255, alpha: 1)
+        case .eyeGreen: return UIColor(red: 78 / 255, green: 104 / 255, blue: 85 / 255, alpha: 1)
+        case .night: return UIColor(red: 135 / 255, green: 130 / 255, blue: 124 / 255, alpha: 1)
+        }
+    }
+}
+
 enum ReaderTheme {
     // Tuned close to official Fanqie Novel reading paper
-    static let lightBg = Color(red: 248 / 255, green: 244 / 255, blue: 235 / 255)
-    static let lightText = Color(red: 36 / 255, green: 32 / 255, blue: 28 / 255)
-    static let lightTextUI = UIColor(red: 36 / 255, green: 32 / 255, blue: 28 / 255, alpha: 1)
-    static let lightMuted = Color(red: 142 / 255, green: 132 / 255, blue: 120 / 255)
-    static let lightMutedUI = UIColor(red: 130 / 255, green: 120 / 255, blue: 108 / 255, alpha: 1)
-    static let lightSurface = Color(red: 241 / 255, green: 235 / 255, blue: 224 / 255)
+    static let lightBg = ReaderPaperTheme.day.bg
+    static let lightText = ReaderPaperTheme.day.text
+    static let lightTextUI = ReaderPaperTheme.day.textUI
+    static let lightMuted = ReaderPaperTheme.day.muted
+    static let lightMutedUI = ReaderPaperTheme.day.mutedUI
+    static let lightSurface = ReaderPaperTheme.day.surface
     static let lightBubbleUI = UIColor(red: 226 / 255, green: 219 / 255, blue: 207 / 255, alpha: 1)
 
-    static let darkBg = Color(red: 17 / 255, green: 18 / 255, blue: 21 / 255)
-    static let darkText = Color(red: 217 / 255, green: 213 / 255, blue: 206 / 255)
-    static let darkTextUI = UIColor(red: 217 / 255, green: 213 / 255, blue: 206 / 255, alpha: 1)
-    static let darkMuted = Color(red: 122 / 255, green: 118 / 255, blue: 112 / 255)
-    static let darkMutedUI = UIColor(red: 135 / 255, green: 130 / 255, blue: 124 / 255, alpha: 1)
-    static let darkSurface = Color(red: 26 / 255, green: 27 / 255, blue: 30 / 255)
+    static let darkBg = ReaderPaperTheme.night.bg
+    static let darkText = ReaderPaperTheme.night.text
+    static let darkTextUI = ReaderPaperTheme.night.textUI
+    static let darkMuted = ReaderPaperTheme.night.muted
+    static let darkMutedUI = ReaderPaperTheme.night.mutedUI
+    static let darkSurface = ReaderPaperTheme.night.surface
     static let darkBubbleUI = UIColor(red: 44 / 255, green: 45 / 255, blue: 49 / 255, alpha: 1)
 
     static let accent = Color(red: 240 / 255, green: 112 / 255, blue: 48 / 255)

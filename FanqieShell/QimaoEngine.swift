@@ -320,6 +320,81 @@ final class QimaoEngine {
         lock.unlock()
     }
 
+    /// Release active ZIP memory mapping when exiting a Qimao reader session (disk cache stays intact).
+    func releaseActiveZipMemory() {
+        lock.lock()
+        cachedZipBookId = nil
+        cachedZipData = nil
+        cachedZipIndex = nil
+        lock.unlock()
+    }
+
+    func hasDiskCache(bookId rawId: String) -> Bool {
+        let bid = QimaoSign.extractBookID(rawId)
+        return FileManager.default.fileExists(atPath: zipCacheURL(bookId: bid).path)
+    }
+
+    func invalidateBookCache(bookId rawId: String) {
+        let bid = QimaoSign.extractBookID(rawId)
+        let fileURL = zipCacheURL(bookId: bid)
+        try? FileManager.default.removeItem(at: fileURL)
+        lock.lock()
+        if cachedZipBookId == bid {
+            cachedZipBookId = nil
+            cachedZipData = nil
+            cachedZipIndex = nil
+        }
+        catalogCache.removeValue(forKey: bid)
+        detailCache.removeValue(forKey: bid)
+        lock.unlock()
+    }
+
+    /// Force-refresh both catalog & full ZIP cache for a serialized Qimao novel.
+    func refreshBookCache(bookId rawId: String) async throws -> Int {
+        let bid = QimaoSign.extractBookID(rawId)
+        invalidateBookCache(bookId: bid)
+        let catalog = try await fetchChapters(bookId: bid, forceRefresh: true)
+        _ = try await ensureBookZip(bookId: bid, forceRedownload: true)
+        return catalog.count
+    }
+
+    /// Export full decrypted Qimao book as a clean UTF-8 .txt file ready for ShareSheet.
+    func exportBookAsTXT(bookId rawId: String, fallbackName: String, fallbackAuthor: String) async throws -> URL {
+        let bid = QimaoSign.extractBookID(rawId)
+        let detail = try? await fetchBookDetail(bookId: bid)
+        let catalog = try await fetchChapters(bookId: bid)
+        guard !catalog.isEmpty else { throw URLError(.resourceUnavailable) }
+        let (zipData, idx) = try await ensureBookZip(bookId: bid)
+
+        let title = (detail?.bookName.isEmpty == false ? detail!.bookName : fallbackName)
+        let author = (detail?.author.isEmpty == false ? detail!.author : fallbackAuthor)
+
+        var output = "\(title)\n"
+        if !author.isEmpty { output += "作者：\(author)\n" }
+        output += "共 \(catalog.count) 章\n\n"
+
+        for ch in catalog {
+            guard let meta = idx[ch.itemId],
+                  let plain = QimaoZipReader.extractAndDecrypt(data: zipData, meta: meta) else {
+                continue
+            }
+            output += "\(ch.title)\n\n"
+            let normalized = plain
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            output += normalized + "\n\n"
+        }
+
+        let safeTitle = title
+            .replacingOccurrences(of: #"[<>:"/\\|?*]"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let fileName = (safeTitle.isEmpty ? "qimao-\(bid)" : safeTitle) + ".txt"
+        let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
+        try Data(output.utf8).write(to: fileURL, options: .atomic)
+        return fileURL
+    }
+
     // MARK: - JSON Helpers
 
     private func str(_ v: Any?) -> String {
@@ -431,36 +506,30 @@ final class QimaoEngine {
         }
     }
 
-    func fetchHome() async throws -> HomeResponse {
-        async let maleHot = fetchRanking(isGirl: "0", rankType: "1")
-        async let femaleHot = fetchRanking(isGirl: "1", rankType: "1")
-        async let maleNew = fetchRanking(isGirl: "0", rankType: "2")
-        let combined = await maleHot + femaleHot + maleNew
-
-        var seen = Set<String>()
-        var books: [BookSummary] = []
-        var catSet: [String] = []
-        for b in combined where !seen.contains(b.bookId) {
-            seen.insert(b.bookId)
-            books.append(b)
-            if !b.category.isEmpty && !catSet.contains(b.category) {
-                catSet.append(b.category)
-            }
-        }
+    func fetchRankingHome(isGirl: String, rankType: String) async throws -> HomeResponse {
+        let books = await fetchRanking(isGirl: isGirl, rankType: rankType)
         if books.isEmpty {
             throw URLError(.badServerResponse)
+        }
+        var catSet: [String] = []
+        for b in books where !b.category.isEmpty && !catSet.contains(b.category) {
+            catSet.append(b.category)
         }
         return HomeResponse(books: books, categories: Array(catSet.prefix(10)), hotWords: [])
     }
 
+    func fetchHome() async throws -> HomeResponse {
+        try await fetchRankingHome(isGirl: "0", rankType: "1")
+    }
+
     // MARK: - Search
 
-    func search(query: String) async throws -> SearchResponse {
+    func search(query: String, page: Int = 1) async throws -> SearchResponse {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return SearchResponse(items: [], hasMore: false) }
 
         let extracted = QimaoSign.extractBookID(trimmed)
-        if QimaoSign.isAllDigits(extracted) && extracted.count >= 5 {
+        if page == 1 && QimaoSign.isAllDigits(extracted) && extracted.count >= 5 {
             let detail = try await fetchBookDetail(bookId: extracted)
             return SearchResponse(items: [detail], hasMore: false)
         }
@@ -470,7 +539,7 @@ final class QimaoEngine {
             "tab": "0",
             "gender": "0",
             "refresh_state": "8",
-            "page": "1",
+            "page": String(max(1, page)),
             "wd": trimmed,
             "is_short_story_user": "0",
         ], bookID: "00000000")
@@ -500,7 +569,7 @@ final class QimaoEngine {
                 sourceKind: .qimaoNative
             )
         }
-        return SearchResponse(items: items, hasMore: false)
+        return SearchResponse(items: items, hasMore: items.count >= 10)
     }
 
     // MARK: - Detail & Catalog
@@ -560,12 +629,14 @@ final class QimaoEngine {
         return summary
     }
 
-    func fetchChapters(bookId rawId: String) async throws -> [ChapterSummary] {
+    func fetchChapters(bookId rawId: String, forceRefresh: Bool = false) async throws -> [ChapterSummary] {
         let bid = QimaoSign.extractBookID(rawId)
-        lock.lock()
-        let mem = catalogCache[bid]
-        lock.unlock()
-        if let mem, !mem.isEmpty { return mem }
+        if !forceRefresh {
+            lock.lock()
+            let mem = catalogCache[bid]
+            lock.unlock()
+            if let mem, !mem.isEmpty { return mem }
+        }
 
         let obj = try await qgetJSON(base: Self.ksBase, path: "/api/v1/chapter/chapter-list", params: [
             "chapter_ver": "0",
@@ -599,25 +670,28 @@ final class QimaoEngine {
         return cacheDir.appendingPathComponent("qm_zip_\(safe).zip")
     }
 
-    private func ensureBookZip(bookId: String) async throws -> (Data, [String: QimaoZipReader.EntryMeta]) {
-        lock.lock()
-        if cachedZipBookId == bookId, let d = cachedZipData, let idx = cachedZipIndex {
-            lock.unlock()
-            return (d, idx)
-        }
-        lock.unlock()
-
-        let fileURL = zipCacheURL(bookId: bookId)
-        if let diskData = try? Data(contentsOf: fileURL),
-           !diskData.isEmpty,
-           let idx = try? QimaoZipReader.indexEntries(in: diskData),
-           !idx.isEmpty {
+    private func ensureBookZip(bookId: String, forceRedownload: Bool = false) async throws -> (Data, [String: QimaoZipReader.EntryMeta]) {
+        if !forceRedownload {
             lock.lock()
-            cachedZipBookId = bookId
-            cachedZipData = diskData
-            cachedZipIndex = idx
+            if cachedZipBookId == bookId, let d = cachedZipData, let idx = cachedZipIndex {
+                lock.unlock()
+                return (d, idx)
+            }
             lock.unlock()
-            return (diskData, idx)
+
+            let fileURL = zipCacheURL(bookId: bookId)
+            // Memory-map disk ZIP so OS virtual memory manages large 15MB+ archives automatically!
+            if let diskData = try? Data(contentsOf: fileURL, options: .mappedIfSafe),
+               !diskData.isEmpty,
+               let idx = try? QimaoZipReader.indexEntries(in: diskData),
+               !idx.isEmpty {
+                lock.lock()
+                cachedZipBookId = bookId
+                cachedZipData = diskData
+                cachedZipIndex = idx
+                lock.unlock()
+                return (diskData, idx)
+            }
         }
 
         // Request signed ZIP link from Qimao API
@@ -644,14 +718,16 @@ final class QimaoEngine {
         guard !idx.isEmpty else {
             throw URLError(.cannotDecodeContentData)
         }
+        let fileURL = zipCacheURL(bookId: bookId)
         try? zipData.write(to: fileURL, options: .atomic)
+        let mapped = (try? Data(contentsOf: fileURL, options: .mappedIfSafe)) ?? zipData
 
         lock.lock()
         cachedZipBookId = bookId
-        cachedZipData = zipData
+        cachedZipData = mapped
         cachedZipIndex = idx
         lock.unlock()
-        return (zipData, idx)
+        return (mapped, idx)
     }
 
     func fetchChapter(bookId rawId: String, itemId: String) async throws -> ChapterContent {
@@ -665,7 +741,11 @@ final class QimaoEngine {
         let prevId = pos > 0 ? catalog[pos - 1].itemId : nil
         let nextId = pos + 1 < catalog.count ? catalog[pos + 1].itemId : nil
 
-        let (zipData, idx) = try await ensureBookZip(bookId: bid)
+        var (zipData, idx) = try await ensureBookZip(bookId: bid, forceRedownload: false)
+        // Auto-refresh stale ZIP cache when a serialized novel releases new chapters!
+        if idx[chapter.itemId] == nil {
+            (zipData, idx) = try await ensureBookZip(bookId: bid, forceRedownload: true)
+        }
         guard let meta = idx[chapter.itemId],
               let plainText = QimaoZipReader.extractAndDecrypt(data: zipData, meta: meta) else {
             throw URLError(.cannotDecodeContentData)
