@@ -242,12 +242,15 @@ final class BookshelfStore: ObservableObject {
         chapterTitle: String,
         chapterIndex: Int,
         totalChapters: Int,
+        blockOffset: Int? = nil,
         markInShelf: Bool? = nil,
+        immediate: Bool = false,
         sourceKind: BookSourceKind = .fanqieAPI
     ) {
         let now = Date().timeIntervalSince1970
         if let idx = indexOfBook(bookId: bookId, sourceKind: sourceKind) {
             var b = items[idx]
+            let chapterChanged = !itemId.isEmpty && b.itemId != itemId
             if !bookName.isEmpty { b.bookName = bookName }
             if !author.isEmpty { b.author = author }
             if !category.isEmpty { b.category = category }
@@ -256,6 +259,11 @@ final class BookshelfStore: ObservableObject {
             if !chapterTitle.isEmpty { b.chapterTitle = chapterTitle }
             b.chapterIndex = chapterIndex
             if totalChapters > 0 { b.totalChapters = totalChapters }
+            if let blockOffset {
+                b.blockOffset = max(0, blockOffset)
+            } else if chapterChanged {
+                b.blockOffset = 0
+            }
             b.updatedAt = now
             b.sourceKind = sourceKind
             if let markInShelf { b.inShelf = markInShelf }
@@ -271,13 +279,14 @@ final class BookshelfStore: ObservableObject {
                 chapterTitle: chapterTitle,
                 chapterIndex: chapterIndex,
                 totalChapters: totalChapters > 0 ? totalChapters : nil,
+                blockOffset: blockOffset.map { max(0, $0) },
                 updatedAt: now,
                 inShelf: markInShelf ?? false,
                 pinned: false,
                 sourceKind: sourceKind
             ))
         }
-        if markInShelf != nil {
+        if immediate || markInShelf != nil {
             trimAndSave(immediate: true)
         } else {
             trimAndSave(immediate: false)
@@ -805,6 +814,7 @@ final class BookshelfStore: ObservableObject {
                     if !incoming.chapterTitle.isEmpty { e.chapterTitle = incoming.chapterTitle }
                     if incoming.chapterIndex != nil { e.chapterIndex = incoming.chapterIndex }
                     if let t = incoming.totalChapters, t > 0 { e.totalChapters = t }
+                    if let bo = incoming.blockOffset { e.blockOffset = bo }
                     e.updatedAt = max(e.updatedAt, incoming.updatedAt)
                 }
                 if e.bookName.hasPrefix("书籍 ") && !incoming.bookName.isEmpty { e.bookName = incoming.bookName }

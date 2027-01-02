@@ -382,10 +382,11 @@ struct BookItem: Identifiable, Codable, Equatable {
     var chapterTitle: String
     var chapterIndex: Int?
     var totalChapters: Int?
+    var blockOffset: Int? = nil
     var updatedAt: TimeInterval
     var inShelf: Bool
     var pinned: Bool
-    var sourceKind: BookSourceKind?
+    var sourceKind: BookSourceKind? = nil
 
     var effectiveSourceKind: BookSourceKind {
         sourceKind ?? .fanqieAPI

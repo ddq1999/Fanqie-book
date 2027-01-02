@@ -22,15 +22,16 @@ private struct FullscreenImageItem: Identifiable {
     let url: URL
 }
 
-private struct ChapterFrameInfo: Equatable {
+private struct BlockFrameInfo: Equatable {
     let itemId: String
+    let offset: Int
     let minY: CGFloat
     let maxY: CGFloat
 }
 
-private struct ChapterFramesPreferenceKey: PreferenceKey {
-    static var defaultValue: [ChapterFrameInfo] = []
-    static func reduce(value: inout [ChapterFrameInfo], nextValue: () -> [ChapterFrameInfo]) {
+private struct BlockFramesPreferenceKey: PreferenceKey {
+    static var defaultValue: [BlockFrameInfo] = []
+    static func reduce(value: inout [BlockFrameInfo], nextValue: () -> [BlockFrameInfo]) {
         value.append(contentsOf: nextValue())
     }
 }
@@ -40,11 +41,15 @@ struct ReaderView: View {
     @ObservedObject var store: BookshelfStore
     var onRequestClose: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var chapters: [LoadedChapter] = []
     @State private var catalog: [ChapterSummary] = []
     @State private var bookMeta: BookSummary?
     @State private var activeItemId: String = ""
+    @State private var activeBlockOffset: Int = 0
+    @State private var pendingRestoreBlockID: String?
+    @State private var isRestoringPosition = false
     @State private var isInitialLoading = true
     @State private var loadError: String?
     @State private var isLoadingPrev = false
@@ -69,7 +74,12 @@ struct ReaderView: View {
     private var muted: Color { theme.muted }
     private var surface: Color { theme.surface }
 
+    private func blockScrollID(itemId: String, offset: Int) -> String {
+        "blk|\(itemId)|\(offset)"
+    }
+
     private func closeReader() {
+        persistCurrentPosition(immediate: true)
         if let onRequestClose {
             onRequestClose()
         } else {
@@ -171,9 +181,14 @@ struct ReaderView: View {
             if let orig = savedSystemBrightness, !store.followSystemBrightness {
                 UIScreen.main.brightness = orig
             }
-            store.flushPendingSave()
+            persistCurrentPosition(immediate: true)
             if launch.sourceKind == .qimaoNative {
                 QimaoEngine.shared.releaseActiveZipMemory()
+            }
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase != .active {
+                persistCurrentPosition(immediate: true)
             }
         }
         .onChange(of: store.keepScreenAwake) { awake in
@@ -288,9 +303,16 @@ struct ReaderView: View {
                 }
                 .padding(.bottom, store.showReaderStatusBar ? 54 : 36)
             }
+            .opacity(isRestoringPosition ? 0 : 1)
             .coordinateSpace(name: "readerScroll")
-            .onPreferenceChange(ChapterFramesPreferenceKey.self) { frames in
-                updateActiveChapterFromScroll(frames: frames)
+            .onPreferenceChange(BlockFramesPreferenceKey.self) { frames in
+                updateActivePositionFromScroll(frames: frames)
+            }
+            .onAppear {
+                performPendingRestoreIfNeeded(proxy: proxy)
+            }
+            .onChange(of: pendingRestoreBlockID) { _ in
+                performPendingRestoreIfNeeded(proxy: proxy)
             }
             .simultaneousGesture(
                 DragGesture(minimumDistance: 14).onChanged { _ in
@@ -304,28 +326,77 @@ struct ReaderView: View {
         }
     }
 
-    /// Exact bidirectional chapter progress tracking (works both scrolling down AND scrolling back up!).
-    private func updateActiveChapterFromScroll(frames: [ChapterFrameInfo]) {
-        guard !frames.isEmpty else { return }
-        let readingLineY: CGFloat = 140
-        // Pick the chapter spanning the upper-third reading line; fallback to closest visible top
-        let matched = frames.first(where: { $0.minY <= readingLineY && $0.maxY > readingLineY })
-            ?? frames.filter({ $0.maxY > 0 }).min(by: { abs($0.minY - readingLineY) < abs($1.minY - readingLineY) })
-        guard let targetId = matched?.itemId,
-              targetId != activeItemId,
-              let ch = chapters.first(where: { $0.id == targetId })?.content else {
+    private func performPendingRestoreIfNeeded(proxy: ScrollViewProxy) {
+        guard let targetID = pendingRestoreBlockID else { return }
+        pendingRestoreBlockID = nil
+        isRestoringPosition = true
+        // Pass 1: jump immediately to materialize LazyVStack around target block
+        DispatchQueue.main.async {
+            var tx1 = Transaction()
+            tx1.disablesAnimations = true
+            withTransaction(tx1) {
+                proxy.scrollTo(targetID, anchor: .top)
+            }
+            // Pass 2: re-pin after FanqieParagraphView dynamic heights settle
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) {
+                var tx2 = Transaction()
+                tx2.disablesAnimations = true
+                withTransaction(tx2) {
+                    proxy.scrollTo(targetID, anchor: .top)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
+                    withAnimation(.easeOut(duration: 0.12)) {
+                        isRestoringPosition = false
+                    }
+                }
+            }
+        }
+    }
+
+    /// Exact bidirectional chapter & intra-chapter paragraph tracking (both scrolling down & back up).
+    private func updateActivePositionFromScroll(frames: [BlockFrameInfo]) {
+        guard !isRestoringPosition, pendingRestoreBlockID == nil, !frames.isEmpty else { return }
+        let topAnchorY: CGFloat = 68
+
+        // Pick the paragraph crossing topAnchorY, or the topmost visible paragraph
+        let matched = frames.first(where: { $0.minY <= topAnchorY && $0.maxY > topAnchorY })
+            ?? frames.filter({ $0.maxY > 20 }).min(by: { $0.minY < $1.minY })
+            ?? frames.min(by: { abs($0.minY - topAnchorY) < abs($1.minY - topAnchorY) })
+
+        guard let hit = matched,
+              let ch = chapters.first(where: { $0.id == hit.itemId })?.content else {
             return
         }
-        markActiveChapter(ch)
-        ensureParagraphStats(for: ch.itemId)
-        if launch.sourceKind == .fanqieAPI, let nextId = ch.nextItemId, !nextId.isEmpty {
-            preloadChapter(nextId)
+
+        // If the very first block of this chapter is still below the header, treat offset as 0 (top of chapter)
+        let firstRenderableOffset = ch.blocks.indices.first { idx in
+            let b = ch.blocks[idx]
+            return b.isImage || !b.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        } ?? 0
+        let effectiveOffset = (hit.offset == firstRenderableOffset && hit.minY > 90) ? 0 : hit.offset
+
+        let chapterChanged = hit.itemId != activeItemId
+        let offsetChanged = effectiveOffset != activeBlockOffset
+        guard chapterChanged || offsetChanged else { return }
+
+        activeBlockOffset = effectiveOffset
+        markActiveChapter(ch, blockOffset: effectiveOffset, immediate: false)
+        if chapterChanged {
+            ensureParagraphStats(for: ch.itemId)
+            if launch.sourceKind == .fanqieAPI, let nextId = ch.nextItemId, !nextId.isEmpty {
+                preloadChapter(nextId)
+            }
         }
     }
 
     @ViewBuilder
     private func chapterSection(loaded: LoadedChapter, isFirst: Bool) -> some View {
         let ch = loaded.content
+        let renderableBlocks: [(offset: Int, block: ChapterBlock)] = ch.blocks.enumerated().compactMap { offset, block in
+            let isRenderable = block.isImage || !block.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            return isRenderable ? (offset, block) : nil
+        }
+
         VStack(alignment: .leading, spacing: 0) {
             if !isFirst {
                 Rectangle()
@@ -360,10 +431,20 @@ struct ReaderView: View {
                 }
             }
 
-            ForEach(Array(ch.blocks.enumerated()), id: \.offset) { offset, block in
-                blockRow(chapter: ch, block: block, stats: loaded.stats)
+            ForEach(renderableBlocks, id: \.offset) { item in
+                blockRow(chapter: ch, block: item.block, stats: loaded.stats)
+                    .id(blockScrollID(itemId: ch.itemId, offset: item.offset))
+                    .background(
+                        GeometryReader { g in
+                            let f = g.frame(in: .named("readerScroll"))
+                            Color.clear.preference(
+                                key: BlockFramesPreferenceKey.self,
+                                value: [BlockFrameInfo(itemId: ch.itemId, offset: item.offset, minY: f.minY, maxY: f.maxY)]
+                            )
+                        }
+                    )
                     .onAppear {
-                        if offset >= max(0, ch.blocks.count - 5),
+                        if item.offset >= max(0, ch.blocks.count - 5),
                            ch.itemId == chapters.last?.content.itemId,
                            let nextId = ch.nextItemId, !nextId.isEmpty {
                             Task { await appendNextChapter(nextId: nextId) }
@@ -371,15 +452,6 @@ struct ReaderView: View {
                     }
             }
         }
-        .background(
-            GeometryReader { g in
-                let f = g.frame(in: .named("readerScroll"))
-                Color.clear.preference(
-                    key: ChapterFramesPreferenceKey.self,
-                    value: [ChapterFrameInfo(itemId: ch.itemId, minY: f.minY, maxY: f.maxY)]
-                )
-            }
-        )
     }
 
     @ViewBuilder
@@ -503,7 +575,9 @@ struct ReaderView: View {
                             chapterTitle: ch.title,
                             chapterIndex: ch.chapterIndex,
                             totalChapters: ch.totalChapters,
+                            blockOffset: activeBlockOffset,
                             markInShelf: !inShelf,
+                            immediate: true,
                             sourceKind: launch.sourceKind
                         )
                         store.showToast(!inShelf ? "已加入书架" : "已移出书架")
@@ -603,7 +677,8 @@ struct ReaderView: View {
             if let meta { bookMeta = meta }
             if !list.isEmpty { catalog = list }
 
-            let savedItemId = store.book(for: launch.bookId, sourceKind: launch.sourceKind)?.itemId
+            let savedRecord = store.book(for: launch.bookId, sourceKind: launch.sourceKind)
+            let savedItemId = savedRecord?.itemId
             let chosenId: String? = {
                 if let t = targetItemId, !t.isEmpty { return t }
                 if let s = savedItemId, !s.isEmpty { return s }
@@ -618,10 +693,33 @@ struct ReaderView: View {
             }
 
             let firstCh = try await BookSourceClient.shared.fetchChapter(bookId: launch.bookId, itemId: startId, sourceKind: launch.sourceKind)
+
+            // Restore exact paragraph offset when re-entering the same saved chapter!
+            let rawRestoreOffset: Int = (savedRecord?.itemId == firstCh.itemId) ? (savedRecord?.blockOffset ?? 0) : 0
+            let validOffsets = firstCh.blocks.indices.filter { idx in
+                let b = firstCh.blocks[idx]
+                return b.isImage || !b.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            let restoreOffset: Int
+            if rawRestoreOffset > 0, !validOffsets.isEmpty {
+                // Snap to nearest valid renderable block in case chapter formatting shifted slightly
+                restoreOffset = validOffsets.min(by: { abs($0 - rawRestoreOffset) < abs($1 - rawRestoreOffset) }) ?? 0
+            } else {
+                restoreOffset = 0
+            }
+
             chapters = [LoadedChapter(content: firstCh, stats: [:])]
             activeItemId = firstCh.itemId
+            activeBlockOffset = restoreOffset
+            if restoreOffset > 0 {
+                isRestoringPosition = true
+                pendingRestoreBlockID = blockScrollID(itemId: firstCh.itemId, offset: restoreOffset)
+            } else {
+                isRestoringPosition = false
+                pendingRestoreBlockID = nil
+            }
             isInitialLoading = false
-            markActiveChapter(firstCh)
+            markActiveChapter(firstCh, blockOffset: restoreOffset, immediate: false)
             ensureParagraphStats(for: firstCh.itemId)
 
             if launch.sourceKind == .fanqieAPI, let nextId = firstCh.nextItemId, !nextId.isEmpty {
@@ -638,12 +736,15 @@ struct ReaderView: View {
     private func jumpToChapter(itemId: String) async {
         isInitialLoading = true
         loadError = nil
+        pendingRestoreBlockID = nil
+        isRestoringPosition = false
         do {
             let ch = try await BookSourceClient.shared.fetchChapter(bookId: launch.bookId, itemId: itemId, sourceKind: launch.sourceKind)
             chapters = [LoadedChapter(content: ch, stats: [:])]
             activeItemId = ch.itemId
+            activeBlockOffset = 0
             isInitialLoading = false
-            markActiveChapter(ch)
+            markActiveChapter(ch, blockOffset: 0, immediate: true)
             ensureParagraphStats(for: ch.itemId)
             if launch.sourceKind == .fanqieAPI, let nextId = ch.nextItemId, !nextId.isEmpty {
                 preloadChapter(nextId)
@@ -707,7 +808,7 @@ struct ReaderView: View {
         }
     }
 
-    private func markActiveChapter(_ ch: ChapterContent) {
+    private func markActiveChapter(_ ch: ChapterContent, blockOffset: Int, immediate: Bool = false) {
         if activeItemId != ch.itemId {
             activeItemId = ch.itemId
         }
@@ -721,8 +822,18 @@ struct ReaderView: View {
             chapterTitle: ch.title,
             chapterIndex: ch.chapterIndex,
             totalChapters: max(ch.totalChapters, catalog.count),
+            blockOffset: blockOffset,
+            immediate: immediate,
             sourceKind: launch.sourceKind
         )
+    }
+
+    private func persistCurrentPosition(immediate: Bool) {
+        if let ch = activeChapter {
+            markActiveChapter(ch, blockOffset: activeBlockOffset, immediate: immediate)
+        } else if immediate {
+            store.flushPendingSave()
+        }
     }
 }
 

@@ -178,7 +178,7 @@ struct SettingsView: View {
                     HStack {
                         Text("版本")
                         Spacer()
-                        Text("\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.15") (Build \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "20"))").foregroundColor(.secondary)
+                        Text("\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.16") (Build \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "21"))").foregroundColor(.secondary)
                     }
                 }
             }
