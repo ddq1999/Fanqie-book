@@ -117,6 +117,8 @@ final class BookshelfStore: ObservableObject {
     private let searchHistoryKey = "fanqieshell.search.history.v1"
     private var toastTask: Task<Void, Never>?
     private var saveDebounceTask: Task<Void, Never>?
+    /// Non-published live intra-chapter offsets so reading scroll triggers ZERO SwiftUI redraws!
+    private var liveBlockOffsets: [String: (itemId: String, offset: Int)] = [:]
     /// Non-published global screen rects of visible bookshelf covers keyed by `BookItem.compositeKey`.
     var shelfCoverFrames: [String: CGRect] = [:]
     var isShelfTabVisible: Bool = true
@@ -232,6 +234,28 @@ final class BookshelfStore: ObservableObject {
         book(for: bookId, sourceKind: sourceKind)?.inShelf == true
     }
 
+    func savedBlockOffset(for bookId: String, sourceKind: BookSourceKind, itemId: String) -> Int {
+        let key = BookItem.makeCompositeKey(bookId: bookId, sourceKind: sourceKind)
+        if let live = liveBlockOffsets[key], live.itemId == itemId {
+            return live.offset
+        }
+        if let b = book(for: bookId, sourceKind: sourceKind), b.itemId == itemId {
+            return b.blockOffset ?? 0
+        }
+        return 0
+    }
+
+    /// Updates intra-chapter paragraph offset WITHOUT firing `@Published` / `objectWillChange` while reading!
+    func recordLiveBlockOffset(bookId: String, sourceKind: BookSourceKind, itemId: String, blockOffset: Int) {
+        let key = BookItem.makeCompositeKey(bookId: bookId, sourceKind: sourceKind)
+        let clamped = max(0, blockOffset)
+        if let prev = liveBlockOffsets[key], prev.itemId == itemId, prev.offset == clamped {
+            return
+        }
+        liveBlockOffsets[key] = (itemId, clamped)
+        scheduleDebouncedSave()
+    }
+
     func updateProgress(
         bookId: String,
         bookName: String,
@@ -261,8 +285,10 @@ final class BookshelfStore: ObservableObject {
             if totalChapters > 0 { b.totalChapters = totalChapters }
             if let blockOffset {
                 b.blockOffset = max(0, blockOffset)
+                liveBlockOffsets[b.compositeKey] = (b.itemId, max(0, blockOffset))
             } else if chapterChanged {
                 b.blockOffset = 0
+                liveBlockOffsets[b.compositeKey] = (b.itemId, 0)
             }
             b.updatedAt = now
             b.sourceKind = sourceKind
@@ -917,9 +943,36 @@ final class BookshelfStore: ObservableObject {
         }
     }
 
+    private func itemsWithLiveOffsets() -> [BookItem] {
+        guard !liveBlockOffsets.isEmpty else { return items }
+        return items.map { item in
+            if let live = liveBlockOffsets[item.compositeKey], live.itemId == item.itemId {
+                var copy = item
+                copy.blockOffset = live.offset
+                return copy
+            }
+            return item
+        }
+    }
+
     func flushPendingSave() {
         saveDebounceTask?.cancel()
         saveDebounceTask = nil
+        // Sync any live offsets back into `items` once on exit/background
+        if !liveBlockOffsets.isEmpty {
+            var changed = false
+            for idx in items.indices {
+                let key = items[idx].compositeKey
+                if let live = liveBlockOffsets[key], live.itemId == items[idx].itemId, items[idx].blockOffset != live.offset {
+                    items[idx].blockOffset = live.offset
+                    changed = true
+                }
+            }
+            if !changed {
+                saveImmediate()
+                return
+            }
+        }
         saveImmediate()
     }
 
@@ -936,10 +989,10 @@ final class BookshelfStore: ObservableObject {
 
     private func scheduleDebouncedSave() {
         saveDebounceTask?.cancel()
-        let snapshot = items
+        let snapshot = itemsWithLiveOffsets()
         let key = storageKey
         saveDebounceTask = Task {
-            try? await Task.sleep(nanoseconds: 350_000_000)
+            try? await Task.sleep(nanoseconds: 500_000_000)
             guard !Task.isCancelled else { return }
             let data = await Task.detached(priority: .utility) {
                 try? JSONEncoder().encode(snapshot)
@@ -961,7 +1014,8 @@ final class BookshelfStore: ObservableObject {
     private func saveImmediate() {
         saveDebounceTask?.cancel()
         saveDebounceTask = nil
-        guard let data = try? JSONEncoder().encode(items) else { return }
+        let snapshot = itemsWithLiveOffsets()
+        guard let data = try? JSONEncoder().encode(snapshot) else { return }
         UserDefaults.standard.set(data, forKey: storageKey)
     }
 

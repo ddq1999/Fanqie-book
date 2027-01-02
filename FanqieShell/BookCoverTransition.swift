@@ -572,7 +572,8 @@ final class BookCoverContainerViewController: UIViewController, UIGestureRecogni
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard touchStartX <= leftTriggerWidth, !isDismissing else { return false }
+        // Only hold back vertical ScrollView near the actual left screen edge so left-thumb vertical scrolling has ZERO hesitation!
+        guard touchStartX <= 44, !isDismissing else { return false }
         return otherGestureRecognizer.view is UIScrollView
     }
 

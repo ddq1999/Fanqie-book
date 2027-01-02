@@ -653,18 +653,32 @@ enum ReaderFontOption: String, CaseIterable, Identifiable {
         }
     }
 
+    private static let fontCache: NSCache<NSString, UIFont> = {
+        let c = NSCache<NSString, UIFont>()
+        c.countLimit = 48
+        return c
+    }()
+
     func uiFont(size: CGFloat, weight: UIFont.Weight = .regular) -> UIFont {
+        let isBold = weight == .bold
+        let key = "\(rawValue)|\(size)|\(isBold ? 1 : 0)" as NSString
+        if let hit = Self.fontCache.object(forKey: key) {
+            return hit
+        }
+        let font: UIFont
         switch self {
         case .pingFang:
-            return UIFont(name: weight == .bold ? "PingFangSC-Semibold" : "PingFangSC-Regular", size: size)
+            font = UIFont(name: isBold ? "PingFangSC-Semibold" : "PingFangSC-Regular", size: size)
                 ?? UIFont.systemFont(ofSize: size, weight: weight)
         case .songti:
-            return UIFont(name: weight == .bold ? "STSongti-SC-Bold" : "STSongti-SC-Regular", size: size)
+            font = UIFont(name: isBold ? "STSongti-SC-Bold" : "STSongti-SC-Regular", size: size)
                 ?? UIFont.systemFont(ofSize: size, weight: weight)
         case .kaiti:
-            return UIFont(name: weight == .bold ? "STKaitiSC-Bold" : "STKaitiSC-Regular", size: size)
+            font = UIFont(name: isBold ? "STKaitiSC-Bold" : "STKaitiSC-Regular", size: size)
                 ?? UIFont.systemFont(ofSize: size, weight: weight)
         }
+        Self.fontCache.setObject(font, forKey: key)
+        return font
     }
 }
 

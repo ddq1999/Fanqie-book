@@ -1,11 +1,11 @@
 import SwiftUI
 import UIKit
 
-/// Native Fanqie-style paragraph renderer matching reference screenshot:
+/// Native Fanqie-style paragraph renderer optimized for locked 120fps scrolling:
 /// - True justified Chinese alignment + exact 2-char first-line indent
-/// - Inline trailing OUTLINED comment pill (`message` outline icon + number inside thin rounded capsule)
+/// - Static NSCache for rendered outlined comment pill images (0ms on scroll)
 /// - Adapts cleanly across all 4 paper themes (暖白 / 羊皮纸 / 护眼绿 / 暗夜)
-/// - Tap pill to open ParagraphCommentsSheet; tap body to toggle reader chrome
+/// - Tags UITextView with `scrollTagID` so scroll position can be read on idle/exit with ZERO GeometryReaders
 struct FanqieParagraphView: UIViewRepresentable {
     let text: String
     let fontOption: ReaderFontOption
@@ -15,8 +15,15 @@ struct FanqieParagraphView: UIViewRepresentable {
     let paperTheme: ReaderPaperTheme
     let commentCount: Int
     let showCommentBubble: Bool
+    let scrollTagID: String
     let onTapComment: () -> Void
     let onTapBody: () -> Void
+
+    private static let pillImageCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 400
+        return c
+    }()
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -32,6 +39,7 @@ struct FanqieParagraphView: UIViewRepresentable {
         tv.textContainer.lineFragmentPadding = 0
         tv.adjustsFontForContentSizeCategory = false
         tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        tv.accessibilityIdentifier = scrollTagID
 
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
         tap.cancelsTouchesInView = false
@@ -43,6 +51,9 @@ struct FanqieParagraphView: UIViewRepresentable {
 
     func updateUIView(_ uiView: UITextView, context: Context) {
         context.coordinator.parent = self
+        if uiView.accessibilityIdentifier != scrollTagID {
+            uiView.accessibilityIdentifier = scrollTagID
+        }
         let newKey = renderKey
         if context.coordinator.lastRenderKey != newKey {
             applyContent(to: uiView, coordinator: context.coordinator)
@@ -64,7 +75,6 @@ struct FanqieParagraphView: UIViewRepresentable {
 
         let font = fontOption.uiFont(size: fontSize, weight: .regular)
         let textColor = paperTheme.textUI
-        let isDark = paperTheme.isDark
 
         let style = NSMutableParagraphStyle()
         style.alignment = .justified
@@ -84,18 +94,7 @@ struct FanqieParagraphView: UIViewRepresentable {
 
         if showCommentBubble && commentCount > 0 {
             let countStr = ReaderTheme.formatCount(commentCount)
-            let pillImage = Self.renderOutlinedCommentPill(
-                text: countStr,
-                borderColor: isDark
-                    ? UIColor.white.withAlphaComponent(0.20)
-                    : paperTheme.mutedUI.withAlphaComponent(0.36),
-                fillColor: isDark
-                    ? UIColor.white.withAlphaComponent(0.03)
-                    : UIColor.black.withAlphaComponent(0.025),
-                fgColor: isDark
-                    ? UIColor(white: 0.62, alpha: 1.0)
-                    : paperTheme.mutedUI
-            )
+            let pillImage = Self.cachedOutlinedCommentPill(text: countStr, paperTheme: paperTheme)
             let spacer = NSAttributedString(
                 string: "\u{2003}\u{200A}",
                 attributes: [.font: UIFont.systemFont(ofSize: max(10, fontSize * 0.55)), .paragraphStyle: style]
@@ -120,12 +119,22 @@ struct FanqieParagraphView: UIViewRepresentable {
         tv.invalidateIntrinsicContentSize()
     }
 
-    private static func renderOutlinedCommentPill(
-        text: String,
-        borderColor: UIColor,
-        fillColor: UIColor,
-        fgColor: UIColor
-    ) -> UIImage {
+    private static func cachedOutlinedCommentPill(text: String, paperTheme: ReaderPaperTheme) -> UIImage {
+        let cacheKey = "\(text)|\(paperTheme.rawValue)" as NSString
+        if let hit = pillImageCache.object(forKey: cacheKey) {
+            return hit
+        }
+        let isDark = paperTheme.isDark
+        let borderColor = isDark
+            ? UIColor.white.withAlphaComponent(0.20)
+            : paperTheme.mutedUI.withAlphaComponent(0.36)
+        let fillColor = isDark
+            ? UIColor.white.withAlphaComponent(0.03)
+            : UIColor.black.withAlphaComponent(0.025)
+        let fgColor = isDark
+            ? UIColor(white: 0.62, alpha: 1.0)
+            : paperTheme.mutedUI
+
         let labelFont = UIFont.monospacedDigitSystemFont(ofSize: 11.0, weight: .regular)
         let textSize = (text as NSString).size(withAttributes: [.font: labelFont])
         let iconCfg = UIImage.SymbolConfiguration(pointSize: 10.0, weight: .regular)
@@ -143,7 +152,7 @@ struct FanqieParagraphView: UIViewRepresentable {
         let format = UIGraphicsImageRendererFormat.default()
         format.opaque = false
         let renderer = UIGraphicsImageRenderer(size: size, format: format)
-        return renderer.image { _ in
+        let img = renderer.image { _ in
             let rect = CGRect(origin: .zero, size: size).insetBy(dx: strokeW / 2, dy: strokeW / 2)
             let path = UIBezierPath(roundedRect: rect, cornerRadius: rect.height / 2.0)
             fillColor.setFill()
@@ -163,6 +172,8 @@ struct FanqieParagraphView: UIViewRepresentable {
                 withAttributes: [.font: labelFont, .foregroundColor: fgColor]
             )
         }
+        pillImageCache.setObject(img, forKey: cacheKey)
+        return img
     }
 
     final class Coordinator: NSObject {
